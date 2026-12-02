@@ -13,6 +13,8 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "maven"
 
   - package-ecosystem: "github-actions"
     directory: "/"

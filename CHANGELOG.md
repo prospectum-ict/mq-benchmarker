@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-02
+
+### Changed
+- Refined GitHub Actions release pipeline (`release.yml`) to pull fresh base image layers on every build, filter unfixed upstream OS CVEs in Trivy reports, and upgraded `actions/checkout` to v7.
+- Configured Dependabot (`dependabot.yml`) for automated weekly checks on Maven dependencies, runtime container base images, and GitHub Actions while keeping the build-stage JDK pinned to Java 21 LTS.
+
+### Security
+- Enforced `SameSite=Strict` and `HttpOnly` attributes on web UI session cookies to mitigate cross-site request forgery risks in browser sessions.
+- Replaced regular expression trailing-slash removal in `WorkerClientService` with linea
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

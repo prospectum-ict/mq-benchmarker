@@ -148,7 +148,18 @@ public class WorkerClientService implements AutoCloseable {
             if (rawUrl == null || rawUrl.isBlank()) {
                 continue;
             }
-            String trimmed = rawUrl.trim().replaceAll("/+$", "");
+            private String normalizeUrl(String rawUrl) {
+                if (rawUrl == null) {
+                    return "";
+                }
+                String trimmed = rawUrl.trim();
+                int end = trimmed.length();
+                while (end > 0 && trimmed.charAt(end - 1) == '/') {
+                    end--;
+                }
+                return trimmed.substring(0, end);
+            }
+            String cleanUrl = trimmed.substring(0, end);
             try {
                 URI uri = URI.create(trimmed);
                 String scheme = uri.getScheme();
