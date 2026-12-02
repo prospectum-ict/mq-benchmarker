@@ -1,38 +1,133 @@
 <!DOCTYPE html>
-<html lang="nl">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MQ Benchmarker - Login</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%231a1a1a' stroke='%230090c3' stroke-width='3'/%3E%3Cpath d='M11 16h15M11 32h11' stroke='%230090c3' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M11 24h24M28 17l8 7-8 7' stroke='%23ff9800' stroke-width='4' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
     <style>
-        body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: #1e1e1e; color: #eee; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-        .login-card { background: #2d2d2d; padding: 40px; border-radius: 8px; box-shadow: 0 8px 16px rgba(0,0,0,0.5); width: 100%; max-width: 410px; text-align: center; }
-        h1 { color: #4CAF50; margin-top: 0; margin-bottom: 30px; }
-        .logo { max-height: 100px; display: block; margin: 0 auto 30px auto; }
-        input { width: 100%; padding: 12px; margin-bottom: 20px; background: #1a1a1a; border: 1px solid #444; color: #fff; border-radius: 4px; box-sizing: border-box; font-size: 1em; }
-        button { background: #0090c3; color: white; padding: 15px; border: none; border-radius: 4px; cursor: pointer; font-size: 1.1em; width: 100%; font-weight: bold; }
-        button:hover { opacity: 0.9; }
-        .error { color: #f44336; margin-bottom: 20px; font-weight: bold; }
+        * { box-sizing: border-box; }
+        body {
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background-color: #1e1e1e;
+            color: #eee;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+        .login-card {
+            background: #2d2d2d;
+            padding: 40px;
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+            width: 100%;
+            max-width: 410px;
+            text-align: center;
+            border: 1px solid #3a3a3a;
+        }
+        .logo {
+            max-width: 100%;
+            max-height: 100px;
+            height: auto;
+            display: block;
+            margin: 0 auto 30px auto;
+        }
+        input {
+            width: 100%;
+            padding: 12px 14px;
+            margin-bottom: 16px;
+            background: #1a1a1a;
+            border: 1px solid #444;
+            color: #fff;
+            border-radius: 4px;
+            font-size: 1em;
+            transition: border-color 0.15s ease;
+        }
+        input:focus {
+            border-color: #0090c3;
+            outline: none;
+        }
+        button {
+            background: #0090c3;
+            color: #fff;
+            padding: 14px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 1.05em;
+            width: 100%;
+            font-weight: 600;
+            margin-top: 4px;
+            transition: background-color 0.15s ease;
+        }
+        button:hover { background: #00a3dc; }
+        .alert {
+            padding: 10px 12px;
+            border-radius: 4px;
+            margin-bottom: 20px;
+            font-size: 0.9em;
+            font-weight: 600;
+        }
+        .alert-error {
+            background: rgba(244, 67, 54, 0.15);
+            border: 1px solid rgba(244, 67, 54, 0.4);
+            color: #ff6b60;
+        }
+        .alert-info {
+            background: rgba(76, 175, 80, 0.15);
+            border: 1px solid rgba(76, 175, 80, 0.4);
+            color: #81c784;
+        }
+        .footer {
+            margin-top: 28px;
+            text-align: center;
+            font-size: 0.8em;
+            color: #888;
+        }
+        .footer a {
+            color: #0090c3;
+            text-decoration: none;
+        }
+        .footer a:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
-    <div class="login-card">
-        <h1><img src="/logos/logo.png" alt="MQ Benchmarker Logo" class="logo"></h1>
-        
-        <script>
-            if (window.location.search.includes('error')) {
-                document.write('<div class="error">Invalid login credentials. Please try again.</div>');
-            }
-        </script>
+    <main class="login-card">
+        <h1 style="margin: 0;">
+            <img src="/logos/logo.png" alt="MQ Benchmarker - Performance Analytics" class="logo">
+        </h1>
+
+        <div id="error-alert" class="alert alert-error" hidden>
+            Invalid login credentials. Please try again.
+        </div>
+        <div id="logout-alert" class="alert alert-info" hidden>
+            You have been signed out successfully.
+        </div>
 
         <form action="/login" method="POST">
-            <input type="text" name="username" placeholder="Username" required autofocus>
-            <input type="password" name="password" placeholder="Password" required>
+            <input type="text" name="username" placeholder="Username" aria-label="Username" autocomplete="username" required autofocus>
+            <input type="password" name="password" placeholder="Password" aria-label="Password" autocomplete="current-password" required>
             <button type="submit">Log in</button>
         </form>
-    </div>
-    
-    <div style="position: fixed; bottom: 20px; left: 0; width: 100%; text-align: center; font-size: 0.8em; color: #888;">
-    Developed & Maintained by <a href="https://prospectum-ict.nl" target="_blank" style="color: #0090c3; text-decoration: none;">Prospectum-ICT</a>
-    </div>
+    </main>
+
+    <footer class="footer">
+        Developed &amp; Maintained by <a href="https://prospectum-ict.nl" target="_blank" rel="noopener noreferrer">Prospectum-ICT</a>
+    </footer>
+
+    <script>
+        (function () {
+            const params = new URLSearchParams(window.location.search);
+            if (params.has('error')) {
+                document.getElementById('error-alert').hidden = false;
+            } else if (params.has('logout')) {
+                document.getElementById('logout-alert').hidden = false;
+            }
+        })();
+    </script>
 </body>
 </html>

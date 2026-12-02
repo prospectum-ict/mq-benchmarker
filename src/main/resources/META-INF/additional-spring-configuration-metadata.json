@@ -1,0 +1,44 @@
+{
+  "properties": [
+    {
+      "name": "app.security.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Enable or disable HTTP authentication for the web dashboard and API.",
+      "defaultValue": true
+    },
+    {
+      "name": "app.security.username",
+      "type": "java.lang.String",
+      "description": "Username for web dashboard and API authentication.",
+      "defaultValue": "admin"
+    },
+    {
+      "name": "app.security.password",
+      "type": "java.lang.String",
+      "description": "Password for web dashboard and API authentication.",
+      "defaultValue": "benchmark"
+    },
+    {
+      "name": "app.role",
+      "type": "java.lang.String",
+      "description": "Execution role of this node: STANDALONE, PARENT/COORDINATOR, or CHILD/WORKER.",
+      "defaultValue": "STANDALONE"
+    },
+    {
+      "name": "app.config.dir",
+      "type": "java.lang.String",
+      "description": "Directory path where benchmarker-config.json is persisted.",
+      "defaultValue": "./data"
+    },
+    {
+      "name": "app.worker.username",
+      "type": "java.lang.String",
+      "description": "Basic Auth username used by a coordinator node when calling worker nodes."
+    },
+    {
+      "name": "app.worker.password",
+      "type": "java.lang.String",
+      "description": "Basic Auth password used by a coordinator node when calling worker nodes."
+    }
+  ]
+}

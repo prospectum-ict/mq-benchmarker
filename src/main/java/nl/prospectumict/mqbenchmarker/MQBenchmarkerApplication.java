@@ -1,12 +1,9 @@
-package com.marcelbil.mqbenchmarker;
+package nl.prospectumict.mqbenchmarker;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
-@SpringBootApplication(excludeName = {
-    "org.springframework.boot.autoconfigure.jms.artemis.ArtemisAutoConfiguration",
-    "org.springframework.boot.autoconfigure.jms.JmsAutoConfiguration"
-})
+@SpringBootApplication
 public class MQBenchmarkerApplication {
     public static void main(String[] args) {
         SpringApplication.run(MQBenchmarkerApplication.class, args);
