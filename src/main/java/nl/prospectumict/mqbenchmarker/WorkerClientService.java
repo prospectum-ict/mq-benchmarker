@@ -148,20 +148,14 @@ public class WorkerClientService implements AutoCloseable {
             if (rawUrl == null || rawUrl.isBlank()) {
                 continue;
             }
-            private String normalizeUrl(String rawUrl) {
-                if (rawUrl == null) {
-                    return "";
-                }
-                String trimmed = rawUrl.trim();
-                int end = trimmed.length();
-                while (end > 0 && trimmed.charAt(end - 1) == '/') {
-                    end--;
-                }
-                return trimmed.substring(0, end);
+            String trimmed = rawUrl.trim();
+            int end = trimmed.length();
+            while (end > 0 && trimmed.charAt(end - 1) == '/') {
+                end--;
             }
             String cleanUrl = trimmed.substring(0, end);
             try {
-                URI uri = URI.create(trimmed);
+                URI uri = URI.create(cleanUrl);
                 String scheme = uri.getScheme();
                 if (scheme == null
                         || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))
@@ -169,7 +163,7 @@ public class WorkerClientService implements AutoCloseable {
                     log.warn("Ignoring invalid worker URL: {}", rawUrl);
                     continue;
                 }
-                valid.add(trimmed);
+                valid.add(cleanUrl);
             } catch (IllegalArgumentException e) {
                 log.warn("Ignoring malformed worker URL {}: {}", rawUrl, e.getMessage());
             }
