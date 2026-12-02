@@ -55,8 +55,7 @@ jobs:
         with:
           context: .
           push: true
-          tags: |
-            ${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}${{ steps.meta.outputs.image_lower }}:latest
+          tags: ${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }},${{ steps.meta.outputs.image_lower }}:latest
           labels: |
             org.opencontainers.image.title=MQ Benchmarker
             org.opencontainers.image.description=Enterprise JMS and AMQP 1.0 load and performance benchmarker
