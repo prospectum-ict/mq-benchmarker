@@ -7,13 +7,13 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.3</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
     <groupId>nl.prospectumict</groupId>
     <artifactId>mq-benchmarker</artifactId>
-    <version>0.4.1</version>
+    <version>0.5.0</version>
     <name>MQ Benchmarker</name>
     <description>Lightweight, multi-protocol benchmark tool for MQ Brokers</description>
     <url>https://github.com/prospectum-ict/mq-benchmarker</url>
@@ -25,7 +25,6 @@
 
     <licenses>
         <license>
-            <!-- Pas aan als je in LICENSE voor bijv. MIT hebt gekozen -->
             <name>Apache License, Version 2.0</name>
             <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
             <distribution>repo</distribution>
@@ -33,9 +32,7 @@
     </licenses>
 
     <properties>
-        <java.version>21</java.version>
-        <!-- Controleer bij toekomstige Spring Boot upgrades of deze CVE-override nog nodig is -->
-        <tomcat.version>11.0.25</tomcat.version>
+        <java.version>25</java.version>
         <qpid-jms.version>2.11.0</qpid-jms.version>
     </properties>
 
@@ -59,7 +56,7 @@
             <artifactId>pooled-jms</artifactId>
         </dependency>
 
-        <!-- Web, Monitoring & Security (inclusief Jackson 3 via Spring Boot 4) -->
+        <!-- Web, Monitoring & Security (includes Jackson 3 via Spring Boot 4) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

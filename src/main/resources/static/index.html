@@ -32,10 +32,308 @@
             </div>
         </div>
 
-        <div class="grid">
-            <!-- Broker Connection Card -->
-            <div class="card">
-                <div class="card-header">
+        <nav class="nav-tabs" aria-label="Main navigation">
+            <button type="button" id="tabBtnBenchmark" class="nav-tab active">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                </svg>
+                Benchmark
+            </button>
+            <button type="button" id="tabBtnSettings" class="nav-tab">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+                Settings
+            </button>
+        </nav>
+
+        <!-- ==================== BENCHMARK VIEW ==================== -->
+        <section id="viewBenchmark">
+            <div class="grid">
+                <!-- Broker Connection Card -->
+                <div class="card">
+                    <div class="card-header">
+                        <h2>
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <rect x="2" y="3" width="20" height="7" rx="2"/>
+                                <rect x="2" y="14" width="20" height="7" rx="2"/>
+                                <line x1="6" y1="6.5" x2="6.01" y2="6.5"/>
+                                <line x1="6" y1="17.5" x2="6.01" y2="17.5"/>
+                            </svg>
+                            Broker Connection
+                        </h2>
+                        <div class="header-actions">
+                            <button type="button" id="btnOpenSettings" class="btn-icon" title="Manage Broker &amp; Auth Profiles">
+                                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="3"/>
+                                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                                </svg>
+                            </button>
+                            <span id="brokerBadge" class="broker-badge">ARTEMIS</span>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <label for="savedTargets">Broker Profile</label>
+                        <select id="savedTargets">
+                            <option value="">-- Ad-hoc / Custom --</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="brokerType">Broker Type</label>
+                        <select id="brokerType">
+                            <option value="ARTEMIS" selected>Apache Artemis</option>
+                            <option value="ACTIVEMQ" disabled>ActiveMQ Classic (Roadmap)</option>
+                            <option value="RABBITMQ" disabled>RabbitMQ (Roadmap)</option>
+                            <option value="IBMMQ" disabled>IBM MQ (Roadmap)</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="brokerUrl">Broker URL</label>
+                        <input type="text" id="brokerUrl" value="tcp://localhost:61616">
+                    </div>
+                    <div class="form-row">
+                        <label for="protocol">Protocol</label>
+                        <select id="protocol">
+                            <option value="CORE">Artemis CORE</option>
+                            <option value="AMQP">AMQP 1.0</option>
+                        </select>
+                    </div>
+                    <div class="form-row" id="divChannel" style="display: none;">
+                        <label for="channel">MQ Channel</label>
+                        <input type="text" id="channel" value="DEV.APP.SVRCONN">
+                    </div>
+                    <div class="form-row">
+                        <label for="authProfileSelect">Auth Profile</label>
+                        <select id="authProfileSelect">
+                            <option value="">-- Manual Credentials --</option>
+                        </select>
+                    </div>
+                    <div class="form-row" id="divManualUser">
+                        <label for="username">Username</label>
+                        <input type="text" id="username" value="artemis" autocomplete="off">
+                    </div>
+                    <div class="form-row" id="divManualPass">
+                        <label for="password">Password</label>
+                        <input type="password" id="password" value="artemis" autocomplete="off">
+                    </div>
+                </div>
+
+                <!-- Architecture Card -->
+                <div class="card">
+                    <h2>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="18" cy="5" r="3"/>
+                            <circle cx="6" cy="12" r="3"/>
+                            <circle cx="18" cy="19" r="3"/>
+                            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+                            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+                        </svg>
+                        Architecture
+                    </h2>
+                    <div class="form-row">
+                        <label for="role">Role</label>
+                        <select id="role">
+                            <option value="SENDER">SENDER</option>
+                            <option value="RECEIVER">RECEIVER</option>
+                            <option value="REQUESTER">REQUESTER</option>
+                            <option value="RESPONDER">RESPONDER</option>
+                            <option value="BOTH" selected>BOTH</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="queuePattern" title="Use {n} as queue index placeholder">Request Pattern</label>
+                        <input type="text" id="queuePattern" value="benchmark.q.{n}">
+                    </div>
+                    <div class="form-row" id="divReplyPattern">
+                        <label for="replyQueuePattern" title="Use {n} as queue index placeholder">Reply Pattern</label>
+                        <input type="text" id="replyQueuePattern" value="benchmark.q.{n}.REPLY">
+                    </div>
+                    <div class="form-row">
+                        <label for="maxConnections">Max Connections</label>
+                        <input type="number" id="maxConnections" value="20" min="1">
+                    </div>
+                    <div class="form-row">
+                        <label for="producerThreads">Producer Threads</label>
+                        <input type="number" id="producerThreads" value="5" min="1">
+                    </div>
+                    <div class="form-row">
+                        <label for="consumerThreads">Consumer Threads</label>
+                        <input type="number" id="consumerThreads" value="10" min="1">
+                    </div>
+                    <div class="form-row">
+                        <label for="queues">Queues</label>
+                        <input type="number" id="queues" value="2" min="1">
+                    </div>
+                </div>
+
+                <!-- Volume & Tuning Card -->
+                <div class="card">
+                    <h2>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <line x1="4" y1="21" x2="4" y2="14"/>
+                            <line x1="4" y1="10" x2="4" y2="3"/>
+                            <line x1="12" y1="21" x2="12" y2="12"/>
+                            <line x1="12" y1="8" x2="12" y2="3"/>
+                            <line x1="20" y1="21" x2="20" y2="16"/>
+                            <line x1="20" y1="12" x2="20" y2="3"/>
+                            <line x1="1" y1="14" x2="7" y2="14"/>
+                            <line x1="9" y1="8" x2="15" y2="8"/>
+                            <line x1="17" y1="16" x2="23" y2="16"/>
+                        </svg>
+                        Volume &amp; Tuning
+                    </h2>
+                    <div class="form-row">
+                        <label for="stopCondition">Stop Condition</label>
+                        <select id="stopCondition">
+                            <option value="messages">After X Messages</option>
+                            <option value="time" selected>After X Seconds</option>
+                        </select>
+                    </div>
+                    <div id="divMessages" class="form-row" style="display: none;">
+                        <label for="totalMessages">Total Messages</label>
+                        <input type="number" id="totalMessages" value="500000" min="1">
+                    </div>
+                    <div id="divTime" class="form-row">
+                        <label for="duration">Duration (Seconds)</label>
+                        <input type="number" id="duration" value="60" min="1">
+                    </div>
+                    <div class="form-row">
+                        <label for="payloadSize">Payload Size</label>
+                        <select id="payloadSize">
+                            <option value="512">512 Bytes</option>
+                            <option value="1024">1 KB</option>
+                            <option value="2048">2 KB</option>
+                            <option value="4096" selected>4 KB</option>
+                            <option value="8192">8 KB</option>
+                            <option value="custom">Custom</option>
+                        </select>
+                    </div>
+                    <div id="divCustomPayload" class="form-row" style="display: none;">
+                        <label for="customPayloadSize">Custom Size (Bytes)</label>
+                        <input type="number" id="customPayloadSize" value="10240" min="1">
+                    </div>
+                    <div class="form-row">
+                        <label for="persistent">Persistence</label>
+                        <select id="persistent">
+                            <option value="true" selected>Persistent</option>
+                            <option value="false">Non-Persistent</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="txEnabled">Transactionality</label>
+                        <select id="txEnabled">
+                            <option value="true">Yes (Commit per msg)</option>
+                            <option value="false" selected>No (Auto-Acknowledge)</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="purgeQueues">Purge Before Start</label>
+                        <select id="purgeQueues">
+                            <option value="false" selected>No (Safe for multi-node)</option>
+                            <option value="true">Yes (Drain queues)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <button type="button" id="startBtn" class="primary-action">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/>
+                </svg>
+                <span>Start Benchmark</span>
+            </button>
+            <button type="button" id="stopBtn" class="primary-action stop" style="display: none;">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>
+                </svg>
+                <span id="stopBtnLabel">Stop Benchmark</span>
+            </button>
+
+            <div class="card" style="margin-top: 16px;">
+                <h2>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                    </svg>
+                    Live Statistics
+                    <span id="timeRemaining" class="section-header-right"></span>
+                </h2>
+                <div class="stats">
+                    <div class="stat-box">
+                        <div class="stat-label">PRODUCED</div>
+                        <div class="stat-value" id="valProduced">0</div>
+                        <div id="rateProduced" class="stat-rate">0 msg/s</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">CONSUMED</div>
+                        <div class="stat-value" id="valConsumed">0</div>
+                        <div id="rateConsumed" class="stat-rate">0 msg/s</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">STATUS</div>
+                        <div class="stat-value" id="valStatus" style="color: #f59e0b;">IDLE</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" style="margin-top: 16px;">
+                <h2>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <polyline points="4 17 10 11 4 5"/>
+                        <line x1="12" y1="19" x2="20" y2="19"/>
+                    </svg>
+                    Live Console
+                </h2>
+                <div id="terminal"><div class="log-line"><span class="log-tag-info">[READY]</span> Application ready for use.</div></div>
+            </div>
+        </section>
+
+        <!-- ==================== SETTINGS VIEW ==================== -->
+        <section id="viewSettings" hidden>
+            <div id="settingsStatus" class="settings-banner" hidden></div>
+
+            <div class="settings-grid">
+                <!-- Reusable Auth Profiles -->
+                <div class="card">
+                    <h2>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                        </svg>
+                        Auth Profiles
+                        <span class="section-header-right">AES-256-GCM Encrypted</span>
+                    </h2>
+
+                    <div id="authProfilesList" class="profile-list"></div>
+
+                    <form id="authForm" class="settings-form" autocomplete="off">
+                        <h3 id="authFormTitle" class="sub-heading">New Auth Profile</h3>
+                        <input type="hidden" id="authId">
+                        <div class="form-row">
+                            <label for="authName">Profile Name</label>
+                            <input type="text" id="authName" placeholder="e.g. Acceptance Service Account" required>
+                        </div>
+                        <div class="form-row">
+                            <label for="authUsername">Username</label>
+                            <input type="text" id="authUsername" placeholder="e.g. mqbench" required>
+                        </div>
+                        <div class="form-row">
+                            <label for="authPassword">Password</label>
+                            <input type="password" id="authPassword" placeholder="Broker password" autocomplete="new-password">
+                        </div>
+                        <div id="authPasswordHint" class="field-hint" hidden>
+                            Leave password blank to keep the existing encrypted password.
+                        </div>
+                        <div class="modal-actions">
+                            <button type="submit" class="btn-modal save">Save Auth Profile</button>
+                            <button type="button" id="btnResetAuthForm" class="btn-modal cancel">Clear</button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- Persistent Broker Profiles -->
+                <div class="card">
                     <h2>
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                             <rect x="2" y="3" width="20" height="7" rx="2"/>
@@ -43,267 +341,78 @@
                             <line x1="6" y1="6.5" x2="6.01" y2="6.5"/>
                             <line x1="6" y1="17.5" x2="6.01" y2="17.5"/>
                         </svg>
-                        Broker Connection
+                        Broker Profiles
+                        <span class="section-header-right">Stored on /data</span>
                     </h2>
-                    <div class="header-actions">
-                        <button type="button" class="btn-icon" title="Save current target broker as preset" onclick="openSaveModal()">
-                            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                                <polyline points="17 21 17 13 7 13 7 21"/>
-                                <polyline points="7 3 7 8 15 8"/>
-                            </svg>
-                        </button>
-                        <button type="button" class="btn-icon danger" title="Delete selected preset" onclick="deleteSelectedPreset()">
-                            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-                                <polyline points="3 6 5 6 21 6"/>
-                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                            </svg>
-                        </button>
-                        <span id="brokerBadge" class="broker-badge">ARTEMIS</span>
-                    </div>
-                </div>
 
-                <div class="form-row">
-                    <label for="savedTargets">Saved Target</label>
-                    <select id="savedTargets" onchange="applyTarget(this.value)">
-                        <option value="">-- Select Preset --</option>
-                    </select>
-                </div>
+                    <div id="brokerProfilesList" class="profile-list"></div>
 
-                <div class="form-row">
-                    <label for="brokerType">Broker Type</label>
-                    <select id="brokerType" onchange="updateBrokerFields()">
-                        <option value="ARTEMIS" selected>Apache Artemis</option>
-                        <option value="ACTIVEMQ" disabled>ActiveMQ Classic (Roadmap)</option>
-                        <option value="RABBITMQ" disabled>RabbitMQ (Roadmap)</option>
-                        <option value="IBMMQ" disabled>IBM MQ (Roadmap)</option>
-                    </select>
-                </div>
-                <div class="form-row">
-                    <label for="brokerUrl">Broker URL</label>
-                    <input type="text" id="brokerUrl" value="tcp://localhost:61616">
-                </div>
-                <div class="form-row">
-                    <label for="protocol">Protocol</label>
-                    <select id="protocol">
-                        <option value="CORE">Artemis CORE</option>
-                        <option value="AMQP">AMQP 1.0</option>
-                    </select>
-                </div>
-                <div class="form-row" id="divChannel" style="display: none;">
-                    <label for="channel">MQ Channel</label>
-                    <input type="text" id="channel" value="DEV.APP.SVRCONN">
-                </div>
-                <div class="form-row">
-                    <label for="username">Username</label>
-                    <input type="text" id="username" value="artemis" autocomplete="off">
-                </div>
-                <div class="form-row">
-                    <label for="password">Password</label>
-                    <input type="password" id="password" value="artemis" autocomplete="off">
+                    <form id="brokerForm" class="settings-form" autocomplete="off">
+                        <h3 id="brokerFormTitle" class="sub-heading">New Broker Profile</h3>
+                        <input type="hidden" id="cfgBrokerId">
+                        <div class="form-row">
+                            <label for="cfgBrokerName">Profile Name</label>
+                            <input type="text" id="cfgBrokerName" placeholder="e.g. Acceptance Artemis (CORE)" required>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfgBrokerType">Broker Type</label>
+                            <select id="cfgBrokerType">
+                            <option value="ARTEMIS" selected>Apache Artemis</option>
+                            <option value="REDHAT_AMQ">Red Hat AMQ Broker</option>
+                            <option value="ACTIVEMQ" disabled>Apache ActiveMQ (Roadmap)</option>
+                            <option value="RABBITMQ" disabled>RabbitMQ (Roadmap)</option>
+                            <option value="LAVINMQ" disabled>LavinMQ (Roadmap)</option>
+                            <option value="NATS" disabled>NATS (Roadmap)</option>
+                            <option value="IBMMQ" disabled>IBM MQ (Roadmap)</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfgProtocol">Protocol</label>
+                            <select id="cfgProtocol">
+                                <option value="CORE">Artemis CORE</option>
+                                <option value="AMQP">AMQP 1.0</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfgBrokerUrl">Broker URL</label>
+                            <input type="text" id="cfgBrokerUrl" value="tcp://localhost:61616" required>
+                        </div>
+                        <div class="form-row" id="cfgDivChannel" style="display: none;">
+                            <label for="cfgChannel">MQ Channel</label>
+                            <input type="text" id="cfgChannel" value="DEV.APP.SVRCONN">
+                        </div>
+                        <div class="form-row">
+                            <label for="cfgAuthProfile">Auth Profile</label>
+                            <select id="cfgAuthProfile">
+                                <option value="">-- Manual Credentials at Runtime --</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="cfgQueuePattern">Request Pattern</label>
+                            <input type="text" id="cfgQueuePattern" value="benchmark.q.{n}">
+                        </div>
+                        <div class="form-row">
+                            <label for="cfgReplyPattern">Reply Pattern</label>
+                            <input type="text" id="cfgReplyPattern" value="benchmark.q.{n}.REPLY">
+                        </div>
+                        <div class="form-row">
+                            <label for="cfgDefaultQueues">Default Queues</label>
+                            <input type="number" id="cfgDefaultQueues" value="2" min="1">
+                        </div>
+                        <div class="modal-actions">
+                            <button type="submit" class="btn-modal save">Save Broker Profile</button>
+                            <button type="button" id="btnResetBrokerForm" class="btn-modal cancel">Clear</button>
+                        </div>
+                    </form>
                 </div>
             </div>
-
-            <!-- Architecture Card -->
-            <div class="card">
-                <h2>
-                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <circle cx="18" cy="5" r="3"/>
-                        <circle cx="6" cy="12" r="3"/>
-                        <circle cx="18" cy="19" r="3"/>
-                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
-                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
-                    </svg>
-                    Architecture
-                </h2>
-                <div class="form-row">
-                    <label for="role">Role</label>
-                    <select id="role" onchange="toggleRole()">
-                        <option value="SENDER">SENDER</option>
-                        <option value="RECEIVER">RECEIVER</option>
-                        <option value="REQUESTER">REQUESTER</option>
-                        <option value="RESPONDER">RESPONDER</option>
-                        <option value="BOTH" selected>BOTH</option>
-                    </select>
-                </div>
-                <div class="form-row">
-                    <label for="childrenList" title="Comma-separated list of worker URLs. Leave empty for standalone mode.">Child Workers</label>
-                    <input type="text" id="childrenList" placeholder="e.g. http://worker-1:8080,http://worker-2:8080">
-                </div>
-                <div class="form-row">
-                    <label for="queuePattern" title="Use {n} as queue index placeholder">Request Pattern</label>
-                    <input type="text" id="queuePattern" value="benchmark.q.{n}">
-                </div>
-                <div class="form-row" id="divReplyPattern">
-                    <label for="replyQueuePattern" title="Use {n} as queue index placeholder">Reply Pattern</label>
-                    <input type="text" id="replyQueuePattern" value="benchmark.q.{n}.REPLY">
-                </div>
-                <div class="form-row">
-                    <label for="maxConnections">Max Connections</label>
-                    <input type="number" id="maxConnections" value="20" min="1">
-                </div>
-                <div class="form-row">
-                    <label for="producerThreads">Producer Threads</label>
-                    <input type="number" id="producerThreads" value="5" min="1">
-                </div>
-                <div class="form-row">
-                    <label for="consumerThreads">Consumer Threads</label>
-                    <input type="number" id="consumerThreads" value="10" min="1">
-                </div>
-                <div class="form-row">
-                    <label for="queues">Queues</label>
-                    <input type="number" id="queues" value="2" min="1">
-                </div>
-            </div>
-
-            <!-- Volume & Tuning Card -->
-            <div class="card">
-                <h2>
-                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <line x1="4" y1="21" x2="4" y2="14"/>
-                        <line x1="4" y1="10" x2="4" y2="3"/>
-                        <line x1="12" y1="21" x2="12" y2="12"/>
-                        <line x1="12" y1="8" x2="12" y2="3"/>
-                        <line x1="20" y1="21" x2="20" y2="16"/>
-                        <line x1="20" y1="12" x2="20" y2="3"/>
-                        <line x1="1" y1="14" x2="7" y2="14"/>
-                        <line x1="9" y1="8" x2="15" y2="8"/>
-                        <line x1="17" y1="16" x2="23" y2="16"/>
-                    </svg>
-                    Volume &amp; Tuning
-                </h2>
-                <div class="form-row">
-                    <label for="stopCondition">Stop Condition</label>
-                    <select id="stopCondition" onchange="toggleCondition()">
-                        <option value="messages">After X Messages</option>
-                        <option value="time" selected>After X Seconds</option>
-                    </select>
-                </div>
-                <div id="divMessages" class="form-row" style="display: none;">
-                    <label for="totalMessages">Total Messages</label>
-                    <input type="number" id="totalMessages" value="500000" min="1">
-                </div>
-                <div id="divTime" class="form-row">
-                    <label for="duration">Duration (Seconds)</label>
-                    <input type="number" id="duration" value="60" min="1">
-                </div>
-                <div class="form-row">
-                    <label for="payloadSize">Payload Size</label>
-                    <select id="payloadSize" onchange="togglePayload()">
-                        <option value="512">512 Bytes</option>
-                        <option value="1024">1 KB</option>
-                        <option value="2048">2 KB</option>
-                        <option value="4096" selected>4 KB</option>
-                        <option value="8192">8 KB</option>
-                        <option value="custom">Custom</option>
-                    </select>
-                </div>
-                <div id="divCustomPayload" class="form-row" style="display: none;">
-                    <label for="customPayloadSize">Custom Size (Bytes)</label>
-                    <input type="number" id="customPayloadSize" value="10240" min="1">
-                </div>
-                <div class="form-row">
-                    <label for="persistent">Persistence</label>
-                    <select id="persistent">
-                        <option value="true" selected>Persistent</option>
-                        <option value="false">Non-Persistent</option>
-                    </select>
-                </div>
-                <div class="form-row">
-                    <label for="txEnabled">Transactionality</label>
-                    <select id="txEnabled">
-                        <option value="true">Yes (Commit per msg)</option>
-                        <option value="false" selected>No (Auto-Acknowledge)</option>
-                    </select>
-                </div>
-                <div class="form-row">
-                    <label for="purgeQueues">Purge Before Start</label>
-                    <select id="purgeQueues">
-                        <option value="false" selected>No (Safe for multi-node)</option>
-                        <option value="true">Yes (Drain queues)</option>
-                    </select>
-                </div>
-            </div>
-        </div>
-
-        <button type="button" id="startBtn" class="primary-action" onclick="startBenchmark()">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                <polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/>
-            </svg>
-            <span>Start Benchmark</span>
-        </button>
-        <button type="button" id="stopBtn" class="primary-action stop" onclick="stopBenchmark()" style="display:none;">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>
-            </svg>
-            <span id="stopBtnLabel">Stop Benchmark</span>
-        </button>
-
-        <div class="card" style="margin-top: 16px;">
-            <h2>
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
-                </svg>
-                Live Statistics
-                <span id="timeRemaining" class="section-header-right"></span>
-            </h2>
-            <div class="stats">
-                <div class="stat-box">
-                    <div class="stat-label">PRODUCED</div>
-                    <div class="stat-value" id="valProduced">0</div>
-                    <div id="rateProduced" class="stat-rate">0 msg/s</div>
-                </div>
-                <div class="stat-box">
-                    <div class="stat-label">CONSUMED</div>
-                    <div class="stat-value" id="valConsumed">0</div>
-                    <div id="rateConsumed" class="stat-rate">0 msg/s</div>
-                </div>
-                <div class="stat-box">
-                    <div class="stat-label">STATUS</div>
-                    <div class="stat-value" id="valStatus" style="color: #f59e0b;">IDLE</div>
-                </div>
-            </div>
-        </div>
-
-        <div class="card" style="margin-top: 16px;">
-            <h2>
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <polyline points="4 17 10 11 4 5"/>
-                    <line x1="12" y1="19" x2="20" y2="19"/>
-                </svg>
-                Live Console
-            </h2>
-            <div id="terminal"><div class="log-line"><span class="log-tag-info">[READY]</span> Application ready for use.</div></div>
-        </div>
+        </section>
 
         <div class="footer">
             <span id="appVersion"></span>Developed &amp; Maintained by <a href="https://prospectum-ict.nl" target="_blank" rel="noopener noreferrer">Prospectum-ICT</a>
         </div>
     </div>
 
-    <!-- Modal for saving preset -->
-    <div id="saveModal" class="modal">
-        <div class="modal-content">
-            <h3 class="modal-title">
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                    <polyline points="17 21 17 13 7 13 7 21"/>
-                    <polyline points="7 3 7 8 15 8"/>
-                </svg>
-                Save Broker Preset
-            </h3>
-            <div class="form-row">
-                <label for="presetName">Preset Name</label>
-                <input type="text" id="presetName" placeholder="e.g. Acceptance Artemis">
-            </div>
-            <div class="modal-actions">
-                <button type="button" class="btn-modal save" onclick="saveCurrentPreset()">Save</button>
-                <button type="button" class="btn-modal cancel" onclick="closeSaveModal()">Cancel</button>
-            </div>
-        </div>
-    </div>
-
     <script type="module" src="/js/main.js"></script>
-    </script>
 </body>
 </html>

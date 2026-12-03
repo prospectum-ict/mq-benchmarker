@@ -36,39 +36,25 @@ export async function apiGet(url) {
     return res.json();
 }
 
-export async function apiLogout() {
-    const token = await ensureCsrfToken();
-    await fetch('/logout', {
-        method: 'POST',
-        headers: { 'X-XSRF-TOKEN': token }
-    });
-    window.location.href = '/login.html?logout';
-}
-
-export async function apiPost(url, body = {}) {
+async function apiMutate(method, url, body) {
     let token = await ensureCsrfToken();
-    let res = await fetch(url, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'X-XSRF-TOKEN': token
-        },
-        body: JSON.stringify(body)
-    });
+    const buildInit = (csrf) => {
+        const headers = { 'X-XSRF-TOKEN': csrf };
+        const init = { method, headers };
+        if (body !== undefined) {
+            headers['Content-Type'] = 'application/json';
+            init.body = JSON.stringify(body);
+        }
+        return init;
+    };
 
+    let res = await fetch(url, buildInit(token));
     if (res.status === 403) {
         const csrfRes = await fetch('/api/csrf', { cache: 'no-store' });
         if (csrfRes.ok) {
             const data = await csrfRes.json();
             token = data.token || getCsrfCookie();
-            res = await fetch(url, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-XSRF-TOKEN': token
-                },
-                body: JSON.stringify(body)
-            });
+            res = await fetch(url, buildInit(token));
         }
     }
 
@@ -77,4 +63,21 @@ export async function apiPost(url, body = {}) {
         return null;
     }
     return res;
+}
+
+export function apiPost(url, body = {}) {
+    return apiMutate('POST', url, body);
+}
+
+export function apiDelete(url) {
+    return apiMutate('DELETE', url);
+}
+
+export async function apiLogout() {
+    const token = await ensureCsrfToken();
+    await fetch('/logout', {
+        method: 'POST',
+        headers: { 'X-XSRF-TOKEN': token }
+    });
+    window.location.href = '/login.html?logout';
 }

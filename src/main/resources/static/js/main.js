@@ -1,5 +1,14 @@
 import { apiGet, apiLogout } from './api.js';
-import { initBenchmarkView } from './benchmarkView.js';
+import { initBenchmarkView, syncBenchmarkProfiles } from './benchmarkView.js';
+import { initSettingsView } from './settingsView.js';
+
+function switchTab(tab) {
+    const isSettings = tab === 'settings';
+    document.getElementById('viewBenchmark').hidden = isSettings;
+    document.getElementById('viewSettings').hidden = !isSettings;
+    document.getElementById('tabBtnBenchmark')?.classList.toggle('active', !isSettings);
+    document.getElementById('tabBtnSettings')?.classList.toggle('active', isSettings);
+}
 
 async function bootstrap() {
     const logoutForm = document.querySelector('.logout-form');
@@ -10,8 +19,12 @@ async function bootstrap() {
         });
     }
 
+    document.getElementById('tabBtnBenchmark')?.addEventListener('click', () => switchTab('benchmark'));
+    document.getElementById('tabBtnSettings')?.addEventListener('click', () => switchTab('settings'));
+
     await loadSessionInfo(logoutForm);
-    initBenchmarkView();
+    initBenchmarkView(() => switchTab('settings'));
+    await initSettingsView(syncBenchmarkProfiles);
 }
 
 async function loadSessionInfo(logoutForm) {

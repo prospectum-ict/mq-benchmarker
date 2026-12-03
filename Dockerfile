@@ -1,7 +1,7 @@
 # ==========================================
-# STAGE 1: Build (Maven & Java 21 LTS)
+# STAGE 1: Build (Maven & Java 25 LTS)
 # ==========================================
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM maven:3.9-eclipse-temurin-25 AS build
 WORKDIR /app
 
 COPY pom.xml .
@@ -9,12 +9,12 @@ RUN mvn -B dependency:go-offline
 
 COPY src ./src
 RUN mvn -B package -DskipTests
-RUN mkdir -p /app/data && touch /app/data/.keep
+RUN mkdir -p /data && touch /data/.keep
 
 # ==========================================
-# STAGE 2: Run (Distroless & Rootless)
+# STAGE 2: Run (Distroless Java 25 & Rootless)
 # ==========================================
-FROM gcr.io/distroless/java21-debian12:nonroot
+FROM gcr.io/distroless/java25-debian13:nonroot
 
 LABEL org.opencontainers.image.title="MQ Benchmarker" \
       org.opencontainers.image.description="Lightweight, multi-protocol benchmark tool for MQ Brokers" \
@@ -22,13 +22,15 @@ LABEL org.opencontainers.image.title="MQ Benchmarker" \
       org.opencontainers.image.source="https://github.com/prospectum-ict/mq-benchmarker"
 
 WORKDIR /app
-COPY --chown=65532:65532 --from=build /app/data /app/data
+COPY --chown=65532:65532 --from=build /data /data
 COPY --chown=65532:65532 --from=build /app/target/mq-benchmarker.jar /app/app.jar
 
-# Expliciet numeriek UID voor strikte Podman / Enterprise container-policies
+# Explicit numeric UID/GID for strict rootless Podman and enterprise container policies
 USER 65532:65532
 
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0"
+ENV CONFIG_DIR="/data" \
+    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0"
 
+VOLUME ["/data"]
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

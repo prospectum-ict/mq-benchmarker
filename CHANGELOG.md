@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-03
+
+### Added
+- **Red Hat AMQ Profile Support:** Added dedicated **Red Hat AMQ** target selection alongside **Apache Artemis** over native CORE and AMQP 1.0.
+- **Persistent Settings View:** Dedicated **Settings** tab to create, edit, and delete reusable **Auth Profiles** and **Broker Profiles** stored atomically in `/data/benchmarker-config.json`.
+- **AES-256-GCM Credential Encryption:** `SecretCryptoService` encrypts stored broker passwords at rest using `APP_MASTER_KEY` (`PBKDF2WithHmacSHA256`) or a restricted `.master.key` fallback (`0600`), never returning passwords to the browser.
+- **Automatic Config Migration:** Legacy `v0.4.x` server presets are transparently migrated to the encrypted `schemaVersion: 2` profile format on startup.
+- **Session & Version Telemetry:** Added `/api/info` and `/api/me` endpoints displaying the signed-in username in the top bar and the build version on both `login.html` and `index.html`.
+
+### Changed
+- **Platform Upgrade:** Upgraded runtime and build baseline to **Java 25 LTS** (`gcr.io/distroless/java25-debian13:nonroot`) and **Spring Boot 4.2.0**.
+- **Frontend Modularization:** Refactored inline HTML scripts and styles into ES modules (`main.js`, `api.js`, `benchmarkView.js`, `settingsView.js`, `login.js`) and external stylesheets (`app.css`, `login.css`).
+- **Container Persistence:** Standardized external volume mount path to `/data` (`CONFIG_DIR=/data`) owned by non-root UID/GID `65532:65532`.
+
+### Security
+- Enabled `CookieCsrfTokenRepository` CSRF protection across login, logout, settings, and benchmark control endpoints.
+- Added strict Content Security Policy (`CSP`) headers eliminating inline scripts (`script-src 'self'`).
+- Removed HTTP Basic authentication fallback to prevent browser-native credential popups on unauthenticated requests.
+
 ## [0.4.1] - 2026-12-02
 
 ### Changed

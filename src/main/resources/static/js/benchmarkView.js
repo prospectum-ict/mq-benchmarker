@@ -1,176 +1,157 @@
 import { apiGet, apiPost } from './api.js';
 
 let pollInterval = null;
-let loadedConfig = { servers: [] };
+let profilesState = { authProfiles: [], brokerProfiles: [] };
 let hasRunOnce = false;
 
-export function initBenchmarkView() {
-    bindEvents();
+export function initBenchmarkView(openSettingsCallback) {
+    bindEvents(openSettingsCallback);
     toggleRole();
     toggleCondition();
     togglePayload();
-    loadSavedConfig();
+    toggleAuthFields();
     fetchStats(true);
 }
 
-function bindEvents() {
+export function syncBenchmarkProfiles(settings) {
+    profilesState = settings || { authProfiles: [], brokerProfiles: [] };
+
+    const targetSelect = document.getElementById('savedTargets');
+    if (targetSelect) {
+        const prevBroker = targetSelect.value;
+        targetSelect.replaceChildren();
+
+        const customOpt = document.createElement('option');
+        customOpt.value = '';
+        customOpt.textContent = '-- Ad-hoc / Custom --';
+        targetSelect.appendChild(customOpt);
+
+        profilesState.brokerProfiles.forEach(brk => {
+            const opt = document.createElement('option');
+            opt.value = brk.id;
+            opt.textContent = `${brk.name} (${brk.brokerUrl})`;
+            targetSelect.appendChild(opt);
+        });
+
+        if (profilesState.brokerProfiles.some(b => b.id === prevBroker)) {
+            targetSelect.value = prevBroker;
+        }
+    }
+
+    const authSelect = document.getElementById('authProfileSelect');
+    if (authSelect) {
+        const prevAuth = authSelect.value;
+        authSelect.replaceChildren();
+
+        const manualOpt = document.createElement('option');
+        manualOpt.value = '';
+        manualOpt.textContent = '-- Manual Credentials --';
+        authSelect.appendChild(manualOpt);
+
+        profilesState.authProfiles.forEach(auth => {
+            const opt = document.createElement('option');
+            opt.value = auth.id;
+            opt.textContent = `${auth.name} (${auth.username})`;
+            authSelect.appendChild(opt);
+        });
+
+        if (profilesState.authProfiles.some(a => a.id === prevAuth)) {
+            authSelect.value = prevAuth;
+        }
+        toggleAuthFields();
+    }
+}
+
+function bindEvents(openSettingsCallback) {
     const on = (id, event, handler) => {
         const el = document.getElementById(id);
-        if (el) {
-            el.addEventListener(event, handler);
-        } else {
-            console.warn(`Missing element #${id} in index.html`);
-        }
+        if (el) el.addEventListener(event, handler);
     };
 
-    on('savedTargets', 'change', e => applyTarget(e.target.value));
-    on('brokerType', 'change', updateBrokerFields);
+    on('savedTargets', 'change', e => applyBrokerProfile(e.target.value));
+    on('authProfileSelect', 'change', toggleAuthFields);
+    on('brokerType', 'change', () => updateBrokerFields(false));
     on('role', 'change', toggleRole);
     on('stopCondition', 'change', toggleCondition);
     on('payloadSize', 'change', togglePayload);
 
-    on('btnOpenSaveModal', 'click', openSaveModal);
-    on('btnDeletePreset', 'click', deleteSelectedPreset);
-    on('btnSavePreset', 'click', saveCurrentPreset);
-    on('btnCancelPreset', 'click', closeSaveModal);
+    on('btnOpenSettings', 'click', () => {
+        if (typeof openSettingsCallback === 'function') openSettingsCallback();
+    });
 
     on('startBtn', 'click', startBenchmark);
     on('stopBtn', 'click', stopBenchmark);
 }
 
-async function loadSavedConfig() {
-    try {
-        const cfg = await apiGet('/api/benchmark/config');
-        if (!cfg) return;
-        loadedConfig = cfg;
-        const select = document.getElementById('savedTargets');
-        select.innerHTML = '<option value="">-- Select Preset --</option>';
-        if (Array.isArray(cfg.servers)) {
-            cfg.servers.forEach((srv, idx) => {
-                const opt = document.createElement('option');
-                opt.value = String(idx);
-                opt.textContent = `${srv.name} (${srv.brokerUrl})`;
-                select.appendChild(opt);
-            });
-        }
-    } catch (err) {
-        console.error('Failed to load saved presets:', err);
-    }
-}
-
-function applyTarget(index) {
-    if (index === '') return;
-    const srv = loadedConfig.servers?.[Number(index)];
-    if (!srv) return;
+function applyBrokerProfile(profileId) {
+    if (!profileId) return;
+    const brk = profilesState.brokerProfiles.find(b => b.id === profileId);
+    if (!brk) return;
 
     const brokerSelect = document.getElementById('brokerType');
-    const targetType = srv.brokerType || 'ARTEMIS';
+    const targetType = brk.brokerType || 'ARTEMIS';
     const matchingOption = brokerSelect.querySelector(`option[value="${targetType}"]`);
     brokerSelect.value = (matchingOption && !matchingOption.disabled) ? targetType : 'ARTEMIS';
 
-    updateBrokerFields();
-    document.getElementById('brokerUrl').value = srv.brokerUrl || 'tcp://localhost:61616';
-    document.getElementById('protocol').value = srv.protocol || 'CORE';
-    document.getElementById('username').value = srv.username || '';
-    document.getElementById('password').value = srv.password || '';
-    if (srv.channel) document.getElementById('channel').value = srv.channel;
-}
+    updateBrokerFields(true);
+    document.getElementById('brokerUrl').value = brk.brokerUrl || 'tcp://localhost:61616';
+    document.getElementById('protocol').value = brk.protocol || 'CORE';
+    if (brk.channel) document.getElementById('channel').value = brk.channel;
 
-function openSaveModal() {
-    document.getElementById('saveModal').style.display = 'block';
-    document.getElementById('presetName').focus();
-}
+    if (brk.queuePattern) document.getElementById('queuePattern').value = brk.queuePattern;
+    if (brk.replyQueuePattern) document.getElementById('replyQueuePattern').value = brk.replyQueuePattern;
+    if (brk.defaultQueues) document.getElementById('queues').value = brk.defaultQueues;
 
-function closeSaveModal() {
-    document.getElementById('saveModal').style.display = 'none';
-}
-
-async function saveCurrentPreset() {
-    const name = document.getElementById('presetName').value.trim();
-    if (!name) {
-        alert('Please enter a preset name.');
-        return;
-    }
-
-    const newServer = {
-        name,
-        brokerType: document.getElementById('brokerType').value,
-        brokerUrl: document.getElementById('brokerUrl').value.trim(),
-        protocol: document.getElementById('protocol').value,
-        channel: document.getElementById('channel').value.trim(),
-        username: document.getElementById('username').value,
-        password: document.getElementById('password').value
-    };
-
-    if (!Array.isArray(loadedConfig.servers)) {
-        loadedConfig.servers = [];
-    }
-
-    const existingIdx = loadedConfig.servers.findIndex(s => s.name === name);
-    if (existingIdx >= 0) {
-        loadedConfig.servers[existingIdx] = newServer;
-    } else {
-        loadedConfig.servers.push(newServer);
-    }
-
-    try {
-        const res = await apiPost('/api/benchmark/config', loadedConfig);
-        if (!res) return;
-        closeSaveModal();
-        document.getElementById('presetName').value = '';
-        await loadSavedConfig();
-    } catch (err) {
-        alert('Failed to save preset: ' + err.message);
+    const authSelect = document.getElementById('authProfileSelect');
+    if (authSelect) {
+        const exists = profilesState.authProfiles.some(a => a.id === brk.authProfileId);
+        authSelect.value = exists ? brk.authProfileId : '';
+        toggleAuthFields();
     }
 }
 
-async function deleteSelectedPreset() {
-    const select = document.getElementById('savedTargets');
-    if (select.value === '') {
-        alert('Select a saved preset first to delete it.');
-        return;
-    }
-    const idx = parseInt(select.value, 10);
-    const srv = loadedConfig.servers?.[idx];
-    if (!srv || !confirm(`Delete preset "${srv.name}"?`)) {
-        return;
-    }
-
-    loadedConfig.servers.splice(idx, 1);
-    try {
-        const res = await apiPost('/api/benchmark/config', loadedConfig);
-        if (!res) return;
-        await loadSavedConfig();
-    } catch (err) {
-        alert('Failed to delete preset: ' + err.message);
-    }
+function toggleAuthFields() {
+    const usingProfile = Boolean(document.getElementById('authProfileSelect')?.value);
+    const divUser = document.getElementById('divManualUser');
+    const divPass = document.getElementById('divManualPass');
+    if (divUser) divUser.style.display = usingProfile ? 'none' : 'flex';
+    if (divPass) divPass.style.display = usingProfile ? 'none' : 'flex';
 }
 
-function updateBrokerFields() {
+function updateBrokerFields(preserveUrl = false) {
     const type = document.getElementById('brokerType').value;
     const protocolSelect = document.getElementById('protocol');
     const brokerUrl = document.getElementById('brokerUrl');
     const divChannel = document.getElementById('divChannel');
     const brokerBadge = document.getElementById('brokerBadge');
 
-    protocolSelect.innerHTML = '';
-    brokerBadge.textContent = type;
+    protocolSelect.replaceChildren();
+    brokerBadge.textContent = type === 'REDHAT_AMQ' ? 'RED HAT AMQ' : type;
 
-    if (type === 'ARTEMIS') {
-        protocolSelect.innerHTML = '<option value="CORE">Artemis CORE</option><option value="AMQP">AMQP 1.0</option>';
-        brokerUrl.value = 'tcp://localhost:61616';
+    const addOpt = (val, text) => {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = text;
+        protocolSelect.appendChild(o);
+    };
+
+    if (type === 'ARTEMIS' || type === 'REDHAT_AMQ') {
+        addOpt('CORE', type === 'REDHAT_AMQ' ? 'AMQ CORE' : 'Artemis CORE');
+        addOpt('AMQP', 'AMQP 1.0');
+        if (!preserveUrl) brokerUrl.value = 'tcp://localhost:61616';
         divChannel.style.display = 'none';
     } else if (type === 'ACTIVEMQ') {
-        protocolSelect.innerHTML = '<option value="OPENWIRE">OpenWire</option><option value="AMQP">AMQP 1.0</option>';
-        brokerUrl.value = 'tcp://localhost:61616';
+        addOpt('OPENWIRE', 'OpenWire');
+        addOpt('AMQP', 'AMQP 1.0');
+        if (!preserveUrl) brokerUrl.value = 'tcp://localhost:61616';
         divChannel.style.display = 'none';
     } else if (type === 'RABBITMQ') {
-        protocolSelect.innerHTML = '<option value="AMQP">AMQP 1.0</option>';
-        brokerUrl.value = 'amqp://localhost:5672';
+        addOpt('AMQP', 'AMQP 1.0');
+        if (!preserveUrl) brokerUrl.value = 'amqp://localhost:5672';
         divChannel.style.display = 'none';
     } else if (type === 'IBMMQ') {
-        protocolSelect.innerHTML = '<option value="MQI">MQI (Native)</option>';
-        brokerUrl.value = 'tcp://localhost:1414';
+        addOpt('MQI', 'MQI (Native)');
+        if (!preserveUrl) brokerUrl.value = 'tcp://localhost:1414';
         divChannel.style.display = 'flex';
     }
 }
@@ -224,7 +205,7 @@ function setControlsRunning(active, stopping) {
 
 function renderConsoleLogs(logs) {
     const terminal = document.getElementById('terminal');
-    terminal.innerHTML = '';
+    terminal.replaceChildren();
     logs.forEach(rawLine => {
         const row = document.createElement('div');
         row.className = 'log-line';
@@ -248,9 +229,7 @@ function renderConsoleLogs(logs) {
                 tagSpan.className = 'log-tag-info';
             }
 
-            row.appendChild(tsSpan);
-            row.appendChild(tagSpan);
-            row.appendChild(document.createTextNode(match[3]));
+            row.append(tsSpan, tagSpan, document.createTextNode(match[3]));
         } else {
             row.textContent = rawLine;
         }
@@ -265,13 +244,18 @@ async function startBenchmark() {
         ? document.getElementById('customPayloadSize').value
         : selectedPayload;
 
+    const authProfileId = document.getElementById('authProfileSelect')?.value || '';
+    const brokerProfileId = document.getElementById('savedTargets')?.value || '';
+
     const config = {
+        brokerProfileId,
+        authProfileId,
         brokerType: document.getElementById('brokerType').value,
         brokerUrl: document.getElementById('brokerUrl').value.trim(),
         protocol: document.getElementById('protocol').value,
         channel: document.getElementById('channel').value.trim(),
-        username: document.getElementById('username').value,
-        password: document.getElementById('password').value,
+        username: authProfileId ? '' : document.getElementById('username').value,
+        password: authProfileId ? '' : document.getElementById('password').value,
         role: document.getElementById('role').value,
         queuePattern: document.getElementById('queuePattern').value.trim(),
         replyQueuePattern: document.getElementById('replyQueuePattern').value.trim(),
