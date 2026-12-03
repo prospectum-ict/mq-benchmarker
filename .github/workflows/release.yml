@@ -80,6 +80,7 @@ jobs:
         with:
           sarif_file: 'trivy-results.sarif'
           category: 'container-image'
+          ref: refs/heads/main
 
       - name: Generate vulnerability table for Job Summary
         uses: aquasecurity/trivy-action@v0.36.0

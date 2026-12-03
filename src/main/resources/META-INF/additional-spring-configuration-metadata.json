@@ -19,12 +19,6 @@
       "defaultValue": "benchmark"
     },
     {
-      "name": "app.role",
-      "type": "java.lang.String",
-      "description": "Execution role of this node: STANDALONE, PARENT/COORDINATOR, or CHILD/WORKER.",
-      "defaultValue": "STANDALONE"
-    },
-    {
       "name": "app.config.dir",
       "type": "java.lang.String",
       "description": "Directory path where benchmarker-config.json is persisted.",
