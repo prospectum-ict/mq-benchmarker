@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-08
+
+### Added
+- **XML / XSD Message Envelope Engine:**
+  - Upload or paste `.xsd` schemas to generate strictly valid XML payloads at high throughput (`TextMessage` or UTF-8 `BytesMessage`).
+  - Support for XML namespaces, named `complexType` / `simpleType` definitions, enumerations, required/optional attributes, `xs:choice` exclusivity, optional containers, and repeating `maxOccurs="unbounded"` elements.
+  - Pre-compiled zero-regex template engine supporting `{{uuid}}`, `{{runId}}`, `{{timestamp}}`, `{{date}}`, `{{epochMs}}`, `{{seq}}`, `{{destination}}`, and automatic `{{payload}}` byte-size padding.
+  - Optional XML-to-JMS String property mirroring and live in-browser XSD validation preview.
+- **Live Client URI Builder, HA / Failover & Production Tuning:**
+  - Full-width **Effective URI** bar on the *Benchmark* view with protocol/HA status badge, secret masking, warnings, and one-click copy.
+  - Protocol-aware multi-node URI compiler (`ConnectionUriBuilder`) for Artemis CORE (`(tcp://...)?ha=true...`) and AMQP 1.0 (`failover:(amqp://...)?...` with automatic `failover.nested.transport.*` and `failover.nested.amqp.*` translation for Qpid JMS).
+  - Support for all 12 production tuning parameters (`ha`, `reconnectAttempts`, `initialConnectAttempts`, `retryInterval`, `retryIntervalMultiplier`, `maxRetryInterval`, `clientFailureCheckPeriod`, `connectionTTL`, `confirmationWindowSize`, `useTopologyForLoadBalancing`, `consumerWindowSize`, `producerWindowSize`), plus AMQP prefetch, async sends/acks, `tcpNoDelay`, TLS hostname verification toggle, and custom query parameters.
+  - Built-in heartbeat validation warning when `connectionTTL < 2 × clientFailureCheckPeriod` and reattachment guidance for `confirmationWindowSize`.
+  - One-click **Load Production Guidance** preset and persistent `uriTuning` storage per Broker Profile in `/data/benchmarker-config.json`.
+- **Fault-Tolerant Failover Recovery:**
+  - Producer workers now absorb transient `JMSException` reconnect windows with exponential backoff, throttled console logging, and automatic traffic resumption instead of aborting the benchmark run.
+  - Added live `RECONNECTING` status indicator in the Web UI and reduced consumer listener recovery interval to `1000 ms`.
+- **Custom & Organization Default JMS Headers:**
+  - Added **Organization Default Headers** card in *Settings* (persisted in configuration schema v3) and **Custom JMS Headers** per-run override modal in *Volume & Tuning*.
+  - Pre-compiled thread-safe header renderer (`CompiledCustomHeaders`) with W3C `{{traceparent}}`, `{{uuid}}`, shared `{{runId}}`, `{{seq}}`, `{{timestamp}}`, `{{date}}`, `{{epochMs}}`, and `{{destination}}` tokens.
+  - Strict Jakarta JMS property name validation with dedicated support for `JMSType` and `JMSXGroupID`, plus live rendered header preview.
+
+### Changed
+- Upgraded persistent configuration storage (`benchmarker-config.json`) to `schemaVersion: 3` while preserving automatic migration from legacy configurations.
+- Streamlined modal layouts with progressive disclosure (hiding inactive optional XSD fields by default and collapsing loaded XSD schemas into a compact summary bar).
+
+### Security
+- Hardened XSD schema parsing against XXE (`disallow-doctype-decl`, disabled external general/parameter entities, and `FEATURE_SECURE_PROCESSING`).
+- Automatic masking of sensitive URI query parameters (`password`, `passcode`, `secret`,
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

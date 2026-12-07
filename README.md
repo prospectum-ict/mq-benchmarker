@@ -6,7 +6,9 @@
 [![Spring Boot](https://img.shields.io/badge/Spring_Boot-4.2-6db33f?logo=springboot)](https://spring.io/projects/spring-boot)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Lightweight, containerized load and throughput benchmarker for enterprise message brokers, developed and maintained by [Prospectum-ICT B.V.](https://prospectum-ict.nl)
+**MQ Benchmarker** is a lightweight, self-contained performance analytics and load-testing web application for enterprise message brokers, built with **Java 25 LTS** and **Spring Boot 4.2**.
+
+Designed for integration architects, platform engineers, and middleware teams, MQ Benchmarker combines high-throughput pooled traffic generation with real-world enterprise testing needs: **live client URI tuning**, **active HA/failover recovery**, **reusable JMS headers**, and **strict XSD-validated XML message envelopes**.
 
 ---
 
@@ -14,9 +16,12 @@ Lightweight, containerized load and throughput benchmarker for enterprise messag
 
 - **Multi-Protocol Messaging:** Native support for **Apache Artemis** and **Red Hat AMQ Broker** over both **CORE** (`artemis-jakarta-client`) and **AMQP 1.0** (`qpid-jms-client`), backed by high-throughput JMS connection pooling (`pooled-jms`).
 - **Flexible Topologies:** Execute tests as `SENDER`, `RECEIVER`, `REQUESTER`, `RESPONDER`, or `BOTH` across dynamically indexed queue patterns (`benchmark.q.{n}` and `benchmark.q.{n}.REPLY`).
-- **Live Telemetry & Console:** Real-time message counters, throughput rates (`msg/s`), remaining test duration, and color-coded live execution logs in a responsive dark-mode web UI.
-- **Encrypted Persistent Profiles:** Manage reusable **Auth Profiles** and **Broker Profiles** in a dedicated **Settings** view. Configurations are persisted atomically to `/data/benchmarker-config.json` with **AES-256-GCM** password encryption at rest—stored passwords are never sent back to the browser.
-- **Hardened Rootless Container:** Built on **Java 25 LTS** and **Spring Boot 4.2**, protected by strict **CSP** (`script-src 'self'`) and **CSRF** tokens, packaged in a shell-less **Google Distroless** image (`gcr.io/distroless/java25-debian13:nonroot`, UID/GID `65532`), and continuously scanned with **Trivy**.
+- **Live Client URI Builder & Fault-Tolerant HA/Failover:** Full-width real-time **Effective URI** bar with automatic secret masking, multi-node cluster/failover URI generation, 12 curated production tuning parameters, and resilient worker recovery (`RECONNECTING` state with exponential backoff) that absorbs broker failover windows without aborting the run.
+- **Custom & Organization Default JMS Headers:** Define reusable default JMS properties (such as `messageId`, `conversationId`, `traceparent`, or `tenant_id`) in **Settings**, with non-destructive per-run overrides on the **Benchmark** view and zero-regex dynamic placeholders.
+- **XML / XSD Message Envelope Engine:** Upload or paste any `.xsd` schema (XXE-hardened) to generate strictly valid XML payloads (`TextMessage` or UTF-8 `BytesMessage`) at high throughput, including XML-to-JMS property mirroring, automatic payload byte-size padding, and live in-browser XSD validation.
+- **Live Telemetry & Console:** Real-time message counters, throughput rates (`msg/s`), connection recovery status, remaining test duration, and color-coded live execution logs in a responsive dark-mode web UI.
+- **Encrypted Persistent Profiles:** Manage reusable **Auth Profiles**, **Broker Profiles** (including per-profile HA & URI tuning), **Organization Default Headers**, and **XSD Envelopes** persisted atomically to `/data/benchmarker-config.json` with **AES-256-GCM** password encryption at rest—stored passwords are never sent back to the browser.
+- **Hardened Rootless Container:** Built on **Java 25 LTS** and **Spring Boot 4.2**, protected by strict **CSP** (`script-src 'self'`), **XXE** protections, and **CSRF** tokens, packaged in a shell-less **Google Distroless** image (`gcr.io/distroless/java25-debian13:nonroot`, UID/GID `65532`), and continuously scanned with **Trivy**.
 
 ---
 
@@ -33,7 +38,7 @@ docker run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=admin \
   -e APP_ADMIN_PASS="change-me-immediately" \
   -e APP_MASTER_KEY="replace-with-strong-passphrase" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.5.0
+  ghcr.io/prospectum-ict/mq-benchmarker:0.6.0
 ```
 
 Open `http://localhost:8080` and sign in with your configured credentials.
@@ -51,7 +56,7 @@ podman run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=mqbench \
   -e APP_ADMIN_PASS="change-me-immediately" \
   -e APP_MASTER_KEY="replace-with-strong-passphrase" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.5.0
+  ghcr.io/prospectum-ict/mq-benchmarker:0.6.0
 ```
 
 If your organization prefers mounting a specific host directory instead of a named volume, append `:Z,U` so Podman maps directory ownership to the container's rootless `nonroot` user (`65532:65532`):
@@ -63,7 +68,7 @@ podman run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=mqbench \
   -e APP_ADMIN_PASS="change-me-immediately" \
   -e APP_MASTER_KEY="replace-with-strong-passphrase" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.5.0
+  ghcr.io/prospectum-ict/mq-benchmarker:0.6.0
 ```
 
 ### Docker Compose / Podman Compose
@@ -71,7 +76,7 @@ podman run -d --name mq-benchmarker \
 ```yaml
 services:
   mq-benchmarker:
-    image: ghcr.io/prospectum-ict/mq-benchmarker:0.5.0
+    image: ghcr.io/prospectum-ict/mq-benchmarker:0.6.0
     container_name: mq-benchmarker
     ports:
       - "8080:8080"
@@ -107,6 +112,64 @@ volumes:
 
 ---
 
+## HA / Failover & Client URI Tuning
+
+MQ Benchmarker builds protocol-native client connection URIs in real time and displays the masked result in the full-width **Effective URI** bar before and during every test:
+
+- **Artemis CORE:** Generates multi-node topologies `(tcp://node1:61616,tcp://node2:61616)?ha=true&reconnectAttempts=-1...` and validates heartbeat rules (warning automatically if `connectionTTL < 2 × clientFailureCheckPeriod` or if `confirmationWindowSize` is set without `reconnectAttempts`).
+- **AMQP 1.0 (Qpid JMS):** Automatically translates HA and backoff settings into `failover:(amqp://node1:5672,amqp://node2:5672)?failover.maxReconnectAttempts=...` and wraps transport/AMQP flags cleanly under `failover.nested.*`.
+- **Resilient Reconnect Windows:** During a live/backup switch or broker restart, producers and consumers enter a `RECONNECTING` state with exponential backoff and throttled console logging, automatically resuming traffic as soon as the broker connection recovers.
+
+Available per **Broker Profile** in *Settings* and ad-hoc via **HA & URI Tuning (`⚙`)** on the *Benchmark* view (including a one-click **Load Production Guidance** button):
+
+| Parameter | Scope | Driver Default | Production Guidance |
+| :--- | :--- | :--- | :--- |
+| `ha` | CORE Client URI | `false` | `true` for clustered or HA live/backup brokers |
+| `reconnectAttempts` | CORE / AMQP (`failover.maxReconnectAttempts`) | `0` (no recovery) | `-1` (unlimited) or `15` to `30` |
+| `initialConnectAttempts` | CORE / AMQP (`failover.startupMaxReconnectAttempts`) | `1` | `5` (absorbs startup ordering delays) |
+| `retryInterval` | CORE / AMQP (`failover.reconnectDelay`) | `2000` ms | `1000` to `2000` ms |
+| `retryIntervalMultiplier` | CORE / AMQP (`failover.reconnectBackOffMultiplier`) | `1.0` | `2.0` (exponential backoff) |
+| `maxRetryInterval` | CORE / AMQP (`failover.maxReconnectDelay`) | `2000` ms | `30000` ms (30 sec) |
+| `clientFailureCheckPeriod` | CORE Client URI | `30000` ms | `15000` to `30000` ms |
+| `connectionTTL` | CORE Client URI | `60000` ms | `60000` ms (at least `2× clientFailureCheckPeriod`) |
+| `confirmationWindowSize` | CORE Client URI | `-1` (disabled) | `1048576` (1 MiB — enables transparent session reattachment) |
+| `useTopologyForLoadBalancing` | CORE Client URI | `true` | `false` behind Proxy, Kubernetes Ingress, or NAT |
+| `consumerWindowSize` | CORE Client URI | `1048576` (1 MiB) | `1048576` (or `0` for slow consumers / strict round-robin) |
+| `producerWindowSize` | CORE Client URI | `65536` (64 KiB) | `65536` to `1048576` |
+
+Additional tuning controls include **AMQP Consumer Prefetch** (`jms.prefetchPolicy.all`), **Force Async / Force Sync Sends**, **Non-blocking Async Acks**, **`TCP_NODELAY`**, **TLS Hostname Verification toggle** (for lab self-signed certificates), and **Extra Query Parameters**.
+
+---
+
+## Custom JMS Headers & XML / XSD Envelopes
+
+### Custom & Organization Default Headers
+- **Organization Defaults:** Define standard functional headers (e.g., `messageId`, `conversationId`, `traceparent`, `tenant_id`, `JMSType`, `JMSXGroupID`) once under **Settings -> Organization Default Headers**.
+- **Per-Run Overrides:** Customize or toggle headers for individual runs under **Volume & Tuning -> Custom JMS Headers (`⚙`)** without overwriting stored organization defaults.
+- **Strict Validation:** All header names are validated against Jakarta JMS property identifier rules before execution, with live sample rendering in the UI.
+
+### XML / XSD Message Envelope Engine
+- **Schema-Driven Payloads:** Upload an `.xsd` file or paste an XML Schema under **Volume & Tuning -> XML / XSD Envelope (`⚙`)**. Supports target namespaces, named `complexType` / `simpleType` hierarchies, enumerations, attributes, `xs:choice` branches, optional containers, and repeating `maxOccurs="unbounded"` elements.
+- **JMS Format & Header Mirroring:** Dispatch generated XML as `TextMessage` or UTF-8 `BytesMessage`, optionally mirror selected XML fields directly onto JMS String properties, and validate generated XML against the XSD before starting a run.
+
+### Dynamic Placeholders (Zero-Regex Runtime Engine)
+
+Templates are pre-compiled into lightweight token segments once when a run starts. Within a single benchmark run, `{{runId}}` is shared across both Custom JMS Headers and XML Envelopes.
+
+| Placeholder | Scope | Description |
+| :--- | :--- | :--- |
+| `{{uuid}}` | Headers & XSD | Thread-local fast random UUID v4 per message |
+| `{{runId}}` | Headers & XSD | Shared UUID generated once per benchmark run (ideal for `conversationId`) |
+| `{{traceparent}}` | Headers | W3C Trace Context v0 header (`00-<32-hex-trace-id>-<16-hex-span-id>-01`) |
+| `{{seq}}` | Headers & XSD | Monotonically increasing atomic sequence number (`1, 2, 3, ...`) |
+| `{{timestamp}}` | Headers & XSD | Millisecond-cached ISO-8601 UTC timestamp (`2026-12-08T10:15:30.123Z`) |
+| `{{date}}` | Headers & XSD | ISO-8601 UTC date (`YYYY-MM-DD`) |
+| `{{epochMs}}` | Headers & XSD | Unix epoch timestamp in milliseconds |
+| `{{destination}}` | Headers & XSD | Resolved target queue name for the current worker (e.g., `benchmark.q.1`) |
+| `{{payload}}` | XSD Envelope | Auto-pads the designated body element so total UTF-8 XML size matches **Payload Size** |
+
+---
+
 ## Configuration & Secret Encryption
 
 ### Environment Variables
@@ -127,7 +190,7 @@ Broker passwords saved under **Settings -> Auth Profiles** are encrypted at rest
 
 1. **Production Mode (`APP_MASTER_KEY` set):** Derives a 256-bit AES key in memory using `PBKDF2WithHmacSHA256` (`210,000` iterations) and a random salt stored in `CONFIG_DIR/.master.salt`. No master key is written to disk, keeping volume backups and encryption secrets strictly separated (compatible with Docker/Podman Secrets and external vaults).
 2. **Standalone Mode (`APP_MASTER_KEY` omitted):** Generates a local 256-bit AES key at `CONFIG_DIR/.master.key` (`0600` POSIX permissions on Linux) on first startup. As long as the `/data` volume remains attached across container upgrades, all profiles remain seamlessly decryptable.
-3. **Automatic Upgrade Migration:** Legacy `v0.4.x` `benchmarker-config.json` files are automatically migrated to `schemaVersion: 2` with encrypted credentials on startup.
+3. **Automatic Upgrade Migration:** Legacy `v0.4.x` and `v0.5.x` `benchmarker-config.json` files are automatically migrated to `schemaVersion: 3` while preserving encrypted credentials on startup.
 
 ### Custom Mount Locations & Reverse Proxy Readiness
 
@@ -149,13 +212,16 @@ Unauthenticated liveness/readiness probes are exposed for container orchestrator
 ### Prerequisites
 
 - **JDK 25 LTS** (e.g., Eclipse Temurin 25)
-- **Apache Maven 3.9+**
+- **Apache Maven 3.9+** *(optional when using `./mvnw` or a multi-stage container build; convenient for fast local `mvn test` and `mvn spring-boot:run` cycles)*
 
 ### Local Development
 
 ```bash
+mvn test
 mvn spring-boot:run
 ```
+
+*(Or use `./mvnw` / `.\mvnw.cmd` if Maven is not installed globally.)*
 
 Navigate to `http://localhost:8080` (default local login: `admin` / `benchmark`). Local profiles and `.master.key` are written to `./data/` (git-ignored).
 
@@ -163,20 +229,21 @@ Navigate to `http://localhost:8080` (default local login: `admin` / `benchmark`)
 
 ```bash
 mvn clean package
-docker build -t mq-benchmarker:0.5.0 .
+docker build -t mq-benchmarker:0.6.0 .
 ```
 
 ---
 
 ## Broker & Protocol Roadmap
 
-- [x] **Apache Artemis & Red Hat AMQ Broker** — Native CORE & AMQP 1.0
-- [ ] **Additional Shared Protocols** — OpenWire, MQTT 3.1.1 / 5.0, STOMP 1.2, and AMQP 0-9-1
-- [ ] **Apache ActiveMQ** — OpenWire, AMQP 1.0 & STOMP
+- [x] **Apache Artemis & Red Hat AMQ Broker** — Native CORE & AMQP 1.0 (with HA/Failover, Custom JMS Headers & XSD Envelopes)
+- [ ] **Up Next (`v0.7.0`) — Modular `BenchmarkDriver` & Multi-Protocol P2P Coverage:** OpenWire, STOMP 1.2, and MQTT 5.0
+- [ ] **Apache ActiveMQ Classic** — OpenWire, AMQP 1.0 & STOMP
 - [ ] **RabbitMQ** — AMQP 0-9-1, native AMQP 1.0 (RabbitMQ 4+), MQTT & STOMP
 - [ ] **LavinMQ** — AMQP 0-9-1 & MQTT
 - [ ] **NATS** — NATS Core (in-memory) & JetStream (persistent streams)
 - [ ] **IBM MQ** — Native MQI (`SVRCONN` channel support) & AMQP 1.0
+- [ ] **Latency Histograms & Reporting** — p50 / p95 / p99 percentiles and exportable run reports
 - [ ] **Enterprise Multi-User SSO** — Native OIDC / ADFS integration with role-based access
 
 ---

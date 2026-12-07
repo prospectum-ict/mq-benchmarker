@@ -105,6 +105,21 @@
                         <input type="text" id="channel" value="DEV.APP.SVRCONN">
                     </div>
                     <div class="form-row">
+                        <label for="uriTuningEnabled">HA &amp; URI Tuning</label>
+                        <div class="envelope-inline-control">
+                            <label class="checkbox-pill" for="uriTuningEnabled" title="Enable HA / Failover &amp; Client URI Tuning">
+                                <input type="checkbox" id="uriTuningEnabled">
+                                <span id="uriTuningBadge" class="envelope-badge">Default URI</span>
+                            </label>
+                            <button type="button" id="btnConfigUri" class="btn-icon" title="Configure HA / Failover &amp; Client URI Settings">
+                                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="3"/>
+                                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="form-row">
                         <label for="authProfileSelect">Auth Profile</label>
                         <select id="authProfileSelect">
                             <option value="">-- Manual Credentials --</option>
@@ -235,6 +250,53 @@
                             <option value="true">Yes (Drain queues)</option>
                         </select>
                     </div>
+                    <div class="form-row">
+                        <label for="customHeadersEnabled">Custom JMS Headers</label>
+                        <div class="envelope-inline-control">
+                            <label class="checkbox-pill" for="customHeadersEnabled" title="Enable Organization Default Headers or Per-Run Overrides">
+                                <input type="checkbox" id="customHeadersEnabled">
+                                <span id="customHeadersBadge" class="envelope-badge">Not configured</span>
+                            </label>
+                            <button type="button" id="btnConfigHeaders" class="btn-icon" title="Configure Per-Run JMS Header Overrides">
+                                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="3"/>
+                                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <label for="xmlEnvelopeEnabled">XML / XSD Envelope</label>
+                        <div class="envelope-inline-control">
+                            <label class="checkbox-pill" for="xmlEnvelopeEnabled">
+                                <input type="checkbox" id="xmlEnvelopeEnabled">
+                                <span id="xmlEnvelopeBadge" class="envelope-badge">Not configured</span>
+                            </label>
+                            <button type="button" id="btnConfigEnvelope" class="btn-icon" title="Configure XSD Message Header &amp; Envelope">
+                                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="3"/>
+                                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Full-Width Effective Connection URI Bar -->
+            <div class="effective-uri-bar">
+                <div class="effective-uri-meta">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                    </svg>
+                    <span class="effective-uri-title">Effective URI</span>
+                    <span id="effectiveUriProtocolBadge" class="broker-badge">CORE</span>
+                </div>
+                <code id="effectiveUriPreview" class="effective-uri-code">tcp://localhost:61616</code>
+                <div class="effective-uri-actions">
+                    <span id="effectiveUriWarning" class="uri-preview-warn"></span>
+                    <button type="button" id="btnCopyEffectiveUri" class="btn-secondary-sm">Copy</button>
                 </div>
             </div>
 
@@ -294,42 +356,64 @@
             <div id="settingsStatus" class="settings-banner" hidden></div>
 
             <div class="settings-grid">
-                <!-- Reusable Auth Profiles -->
-                <div class="card">
-                    <h2>
-                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                        </svg>
-                        Auth Profiles
-                        <span class="section-header-right">AES-256-GCM Encrypted</span>
-                    </h2>
+                <div class="settings-col">
+                    <!-- Reusable Auth Profiles -->
+                    <div class="card">
+                        <h2>
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                            </svg>
+                            Auth Profiles
+                            <span class="section-header-right">AES-256-GCM Encrypted</span>
+                        </h2>
 
-                    <div id="authProfilesList" class="profile-list"></div>
+                        <div id="authProfilesList" class="profile-list"></div>
 
-                    <form id="authForm" class="settings-form" autocomplete="off">
-                        <h3 id="authFormTitle" class="sub-heading">New Auth Profile</h3>
-                        <input type="hidden" id="authId">
-                        <div class="form-row">
-                            <label for="authName">Profile Name</label>
-                            <input type="text" id="authName" placeholder="e.g. Acceptance Service Account" required>
+                        <form id="authForm" class="settings-form" autocomplete="off">
+                            <h3 id="authFormTitle" class="sub-heading">New Auth Profile</h3>
+                            <input type="hidden" id="authId">
+                            <div class="form-row">
+                                <label for="authName">Profile Name</label>
+                                <input type="text" id="authName" placeholder="e.g. Acceptance Service Account" required>
+                            </div>
+                            <div class="form-row">
+                                <label for="authUsername">Username</label>
+                                <input type="text" id="authUsername" placeholder="e.g. mqbench" required>
+                            </div>
+                            <div class="form-row">
+                                <label for="authPassword">Password</label>
+                                <input type="password" id="authPassword" placeholder="Broker password" autocomplete="new-password">
+                            </div>
+                            <div id="authPasswordHint" class="field-hint" hidden>
+                                Leave password blank to keep the existing encrypted password.
+                            </div>
+                            <div class="modal-actions">
+                                <button type="submit" class="btn-modal save">Save Auth Profile</button>
+                                <button type="button" id="btnResetAuthForm" class="btn-modal cancel">Clear</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Organization Default Headers -->
+                    <div class="card">
+                        <h2>
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+                                <line x1="7" y1="7" x2="7.01" y2="7"/>
+                            </svg>
+                            Organization Default Headers
+                            <span id="orgHeadersStatusBadge" class="section-header-right">None configured</span>
+                        </h2>
+
+                        <div id="orgHeadersList" class="profile-list"></div>
+
+                        <div class="settings-form">
+                            <button type="button" id="btnEditOrgHeaders" class="btn-modal save" style="width: 100%;">
+                                Configure Organization Default Headers
+                            </button>
                         </div>
-                        <div class="form-row">
-                            <label for="authUsername">Username</label>
-                            <input type="text" id="authUsername" placeholder="e.g. mqbench" required>
-                        </div>
-                        <div class="form-row">
-                            <label for="authPassword">Password</label>
-                            <input type="password" id="authPassword" placeholder="Broker password" autocomplete="new-password">
-                        </div>
-                        <div id="authPasswordHint" class="field-hint" hidden>
-                            Leave password blank to keep the existing encrypted password.
-                        </div>
-                        <div class="modal-actions">
-                            <button type="submit" class="btn-modal save">Save Auth Profile</button>
-                            <button type="button" id="btnResetAuthForm" class="btn-modal cancel">Clear</button>
-                        </div>
-                    </form>
+                    </div>
                 </div>
 
                 <!-- Persistent Broker Profiles -->
@@ -357,13 +441,13 @@
                         <div class="form-row">
                             <label for="cfgBrokerType">Broker Type</label>
                             <select id="cfgBrokerType">
-                            <option value="ARTEMIS" selected>Apache Artemis</option>
-                            <option value="REDHAT_AMQ">Red Hat AMQ Broker</option>
-                            <option value="ACTIVEMQ" disabled>Apache ActiveMQ (Roadmap)</option>
-                            <option value="RABBITMQ" disabled>RabbitMQ (Roadmap)</option>
-                            <option value="LAVINMQ" disabled>LavinMQ (Roadmap)</option>
-                            <option value="NATS" disabled>NATS (Roadmap)</option>
-                            <option value="IBMMQ" disabled>IBM MQ (Roadmap)</option>
+                                <option value="ARTEMIS" selected>Apache Artemis</option>
+                                <option value="REDHAT_AMQ">Red Hat AMQ Broker</option>
+                                <option value="ACTIVEMQ" disabled>Apache ActiveMQ (Roadmap)</option>
+                                <option value="RABBITMQ" disabled>RabbitMQ (Roadmap)</option>
+                                <option value="LAVINMQ" disabled>LavinMQ (Roadmap)</option>
+                                <option value="NATS" disabled>NATS (Roadmap)</option>
+                                <option value="IBMMQ" disabled>IBM MQ (Roadmap)</option>
                             </select>
                         </div>
                         <div class="form-row">
@@ -399,6 +483,30 @@
                             <label for="cfgDefaultQueues">Default Queues</label>
                             <input type="number" id="cfgDefaultQueues" value="2" min="1">
                         </div>
+                        <div class="form-row">
+                            <label for="cfgUriTuningEnabled">HA &amp; URI Tuning</label>
+                            <div class="envelope-inline-control">
+                                <label class="checkbox-pill" for="cfgUriTuningEnabled">
+                                    <input type="checkbox" id="cfgUriTuningEnabled">
+                                    <span id="cfgUriSummaryBadge" class="envelope-badge">Default URI</span>
+                                </label>
+                                <button type="button" id="btnCfgConfigUri" class="btn-icon" title="Configure Advanced HA &amp; Client URI Settings">
+                                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                        <circle cx="12" cy="12" r="3"/>
+                                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="uri-preview-strip">
+                            <div class="uri-preview-top">
+                                <span class="uri-preview-label">Profile Effective URI</span>
+                                <span id="cfgUriWarning" class="uri-preview-warn"></span>
+                            </div>
+                            <code id="cfgUriPreviewCode" class="uri-preview-code">tcp://localhost:61616</code>
+                        </div>
+
                         <div class="modal-actions">
                             <button type="submit" class="btn-modal save">Save Broker Profile</button>
                             <button type="button" id="btnResetBrokerForm" class="btn-modal cancel">Clear</button>
@@ -407,6 +515,376 @@
                 </div>
             </div>
         </section>
+
+        <!-- ==================== CONNECTION URI & HA MODAL ==================== -->
+        <div id="uriTuningModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="uriModalTitle" hidden>
+            <div class="modal-content modal-md">
+                <div class="env-modal-header">
+                    <h3 id="uriModalTitle" class="modal-title">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                        </svg>
+                        HA / Failover &amp; Client URI Tuning
+                        <span id="uriModalContextTag" class="broker-badge">BENCHMARK</span>
+                    </h3>
+                    <div class="env-header-controls">
+                        <button type="button" id="btnUriProdPreset" class="btn-secondary-sm">Load Production Guidance</button>
+                        <label class="checkbox-pill env-modal-toggle" for="uriModalActive">
+                            <input type="checkbox" id="uriModalActive">
+                            <span>Active</span>
+                        </label>
+                        <button type="button" id="btnCloseUriModal" class="btn-icon" title="Close">
+                            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                <line x1="18" y1="6" x2="6" y2="18"/>
+                                <line x1="6" y1="6" x2="18" y2="18"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="uri-section">
+                    <div class="sub-heading">Protocol, Cluster HA &amp; Session Reattachment</div>
+                    <div class="form-row">
+                        <label for="uriModalProtocol">Protocol</label>
+                        <select id="uriModalProtocol">
+                            <option value="CORE">Artemis CORE</option>
+                            <option value="AMQP">AMQP 1.0</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="uriHaEnabled">HA / Failover (ha)</label>
+                        <div class="envelope-inline-control">
+                            <label class="checkbox-pill" for="uriHaEnabled">
+                                <input type="checkbox" id="uriHaEnabled">
+                                <span>Enable Cluster HA / Failover</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <label for="uriAdditionalNodes">Backup / Cluster Nodes</label>
+                        <input type="text" id="uriAdditionalNodes" placeholder="e.g. tcp://broker2:61616, tcp://broker3:61616">
+                    </div>
+                    <div class="form-row">
+                        <label for="uriInitialConnectAttempts">Initial Attempts</label>
+                        <input type="number" id="uriInitialConnectAttempts" placeholder="Default: 1 (Prod: 5)" min="-1">
+                    </div>
+                    <div class="form-row">
+                        <label for="uriReconnectAttempts">Reconnect Attempts</label>
+                        <input type="number" id="uriReconnectAttempts" placeholder="Default: 0 (Prod: -1 or 15..30)" min="-1">
+                    </div>
+                    <div class="form-row">
+                        <label for="uriRetryInterval">Retry &amp; Multiplier</label>
+                        <div class="uri-dual-inputs">
+                            <input type="number" id="uriRetryInterval" placeholder="ms (Prod: 1000)" min="50" title="retryInterval (ms)">
+                            <input type="number" id="uriRetryMultiplier" placeholder="× (Prod: 2.0)" step="0.1" min="1.0" title="retryIntervalMultiplier">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <label for="uriMaxRetryInterval">Max Retry Interval (ms)</label>
+                        <input type="number" id="uriMaxRetryInterval" placeholder="Default: 2000 (Prod: 30000)" min="100">
+                    </div>
+                    <div id="rowCoreFailureCheck" class="form-row">
+                        <label for="uriFailureCheckPeriod">Failure Check &amp; TTL</label>
+                        <div class="uri-dual-inputs">
+                            <input type="number" id="uriFailureCheckPeriod" placeholder="Check (15000)" min="-1" title="clientFailureCheckPeriod (ms)">
+                            <input type="number" id="uriConnectionTtl" placeholder="TTL (60000)" min="-1" title="connectionTTL (ms, >= 2x check)">
+                        </div>
+                    </div>
+                    <div id="rowCoreConfirmationWindow" class="form-row">
+                        <label for="uriConfirmationWindow">Confirmation Window</label>
+                        <select id="uriConfirmationWindow">
+                            <option value="">Default: -1 (Reattachment off)</option>
+                            <option value="1048576">1 MiB (1048576 — Enables Reattachment)</option>
+                            <option value="262144">256 KiB (262144)</option>
+                            <option value="4194304">4 MiB (4194304)</option>
+                        </select>
+                    </div>
+                    <div id="rowCoreTopology" class="form-row">
+                        <label for="uriTopologyDiscovery">Topology Balancing</label>
+                        <select id="uriTopologyDiscovery">
+                            <option value="true" selected>Default: true (Direct cluster)</option>
+                            <option value="false">false (Behind Proxy / Ingress / NAT)</option>
+                        </select>
+                    </div>
+                    <div id="rowAmqpRandomize" class="form-row" hidden>
+                        <label for="uriRandomizeNodes">Failover Selection</label>
+                        <select id="uriRandomizeNodes">
+                            <option value="false" selected>Sequential (Primary first)</option>
+                            <option value="true">Randomize across nodes</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="uri-section">
+                    <div class="sub-heading">Flow Control &amp; Throughput</div>
+                    <div id="rowCoreConsumerWindow" class="form-row">
+                        <label for="uriConsumerWindow">Consumer Window</label>
+                        <select id="uriConsumerWindow">
+                            <option value="">Default: 1 MiB (1048576)</option>
+                            <option value="1048576">1 MiB (1048576 — Explicit)</option>
+                            <option value="0">0 Bytes (Slow consumers / strict RR)</option>
+                            <option value="65536">64 KiB (65536)</option>
+                            <option value="4194304">4 MiB (4194304)</option>
+                            <option value="-1">Unbounded (-1)</option>
+                        </select>
+                    </div>
+                    <div id="rowCoreProducerWindow" class="form-row">
+                        <label for="uriProducerWindow">Producer Window</label>
+                        <select id="uriProducerWindow">
+                            <option value="">Default: 64 KiB (65536)</option>
+                            <option value="65536">64 KiB (65536 — Explicit)</option>
+                            <option value="262144">256 KiB (262144)</option>
+                            <option value="1048576">1 MiB (1048576 — High throughput)</option>
+                            <option value="-1">Unbounded (-1)</option>
+                        </select>
+                    </div>
+                    <div id="rowAmqpPrefetch" class="form-row" hidden>
+                        <label for="uriAmqpPrefetch">Consumer Prefetch</label>
+                        <select id="uriAmqpPrefetch">
+                            <option value="">Default: 1000 msgs</option>
+                            <option value="1">1 msg (Strict round-robin)</option>
+                            <option value="0">0 msgs (Pull mode)</option>
+                            <option value="100">100 msgs</option>
+                            <option value="5000">5000 msgs</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="uriSendMode">Producer Send Mode</label>
+                        <select id="uriSendMode">
+                            <option value="DEFAULT" selected>Driver Default</option>
+                            <option value="FORCE_ASYNC">Force Async (Max throughput)</option>
+                            <option value="FORCE_SYNC">Force Sync (Strict broker ack)</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="uriAsyncAcks">Consumer Acks</label>
+                        <select id="uriAsyncAcks">
+                            <option value="false" selected>Driver Default</option>
+                            <option value="true">Non-blocking Async Acks</option>
+                        </select>
+                    </div>
+                </div>
+
+                <details class="uri-advanced-details">
+                    <summary class="uri-details-btn">
+                        <span>Socket, TLS &amp; Extra Query Parameters</span>
+                        <span class="uri-chevron">▾</span>
+                    </summary>
+                    <div class="uri-advanced-body">
+                        <div class="form-row">
+                            <label for="uriTcpNoDelay">TCP_NODELAY</label>
+                            <select id="uriTcpNoDelay">
+                                <option value="">Driver Default</option>
+                                <option value="true">Enabled (Low latency)</option>
+                                <option value="false">Disabled (Nagle batching)</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="uriVerifyHost">TLS Hostname Check</label>
+                            <select id="uriVerifyHost">
+                                <option value="">Enforced (Default)</option>
+                                <option value="false">Disabled (Lab / Self-signed)</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="uriCustomParams">Extra Query Params</label>
+                            <input type="text" id="uriCustomParams" placeholder="e.g. compressLargeMessages=true">
+                        </div>
+                    </div>
+                </details>
+
+                <div class="uri-preview-strip modal-uri-preview">
+                    <div class="uri-preview-top">
+                        <span class="uri-preview-label">Live Effective URI</span>
+                        <span id="uriModalWarning" class="uri-preview-warn"></span>
+                    </div>
+                    <code id="uriModalPreviewCode" class="uri-preview-code">tcp://localhost:61616</code>
+                </div>
+
+                <div class="modal-actions env-footer-actions">
+                    <button type="button" id="btnResetUriTuning" class="btn-modal cancel">Reset</button>
+                    <button type="button" id="btnApplyUriTuning" class="btn-modal save">Apply</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== CUSTOM JMS HEADERS MODAL ==================== -->
+        <div id="headersModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="hdrModalTitle" hidden>
+            <div class="modal-content modal-lg">
+                <div class="env-modal-header">
+                    <h3 id="hdrModalTitle" class="modal-title">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+                            <line x1="7" y1="7" x2="7.01" y2="7"/>
+                        </svg>
+                        Custom JMS Headers
+                        <span id="hdrModalContextTag" class="broker-badge">RUN OVERRIDE</span>
+                    </h3>
+                    <div class="env-header-controls">
+                        <label class="checkbox-pill env-modal-toggle" for="hdrModalEnabled">
+                            <input type="checkbox" id="hdrModalEnabled">
+                            <span id="hdrModalEnabledLabel">Active for run</span>
+                        </label>
+                        <button type="button" id="btnCloseHeadersModal" class="btn-icon" title="Close">
+                            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                <line x1="18" y1="6" x2="6" y2="18"/>
+                                <line x1="6" y1="6" x2="18" y2="18"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="hdrModalBanner" class="settings-banner" hidden></div>
+
+                <div class="env-toolbar">
+                    <button type="button" id="btnAddHeaderRow" class="btn-secondary-sm">+ Add Header</button>
+                    <button type="button" id="btnLoadPresetHeaders" class="btn-secondary-sm">Load Standard Preset</button>
+                    <button type="button" id="btnResetToOrgDefaults" class="btn-secondary-sm">Reset to Org Defaults</button>
+                    <button type="button" id="btnClearAllHeaders" class="btn-link-sm" style="margin-left: auto;">Clear All</button>
+                </div>
+
+                <div class="hdr-placeholder-hint">
+                    Dynamic tokens: <code>{{uuid}}</code> <code>{{runId}}</code> <code>{{traceparent}}</code> <code>{{seq}}</code> <code>{{timestamp}}</code> <code>{{date}}</code> <code>{{epochMs}}</code> <code>{{destination}}</code>
+                </div>
+
+                <div class="env-table-wrapper">
+                    <table class="env-fields-table">
+                        <thead>
+                            <tr>
+                                <th class="col-use"></th>
+                                <th class="col-field">JMS Property / Header Name</th>
+                                <th class="col-val">Generator / Value Template</th>
+                            </tr>
+                        </thead>
+                        <tbody id="hdrRulesTbody"></tbody>
+                    </table>
+                </div>
+
+                <div class="env-preview-panel">
+                    <div class="env-preview-header">
+                        <span class="uri-preview-label">Sample Rendered JMS Properties</span>
+                        <button type="button" id="btnPreviewHeaders" class="btn-secondary-sm">Preview Headers</button>
+                    </div>
+                    <pre id="hdrPreviewOutput" class="env-preview-code" hidden></pre>
+                </div>
+
+                <div class="modal-actions env-footer-actions">
+                    <button type="button" id="btnSaveHeadersModal" class="btn-modal save">Apply for Run</button>
+                    <button type="button" id="btnCancelHeadersModal" class="btn-modal cancel">Cancel</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== XSD ENVELOPE MODAL ==================== -->
+        <div id="envelopeModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="envModalTitle" hidden>
+            <div class="modal-content modal-lg">
+                <div class="env-modal-header">
+                    <h3 id="envModalTitle" class="modal-title">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <polyline points="16 18 22 12 16 6"/>
+                            <polyline points="8 6 2 12 8 18"/>
+                        </svg>
+                        XML / XSD Message Envelope
+                    </h3>
+                    <div class="env-header-controls">
+                        <label class="checkbox-pill env-modal-toggle" for="envModalEnabled">
+                            <input type="checkbox" id="envModalEnabled">
+                            <span>Active</span>
+                        </label>
+                        <button type="button" id="btnCloseEnvelopeModal" class="btn-icon" title="Close">
+                            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                                <line x1="18" y1="6" x2="6" y2="18"/>
+                                <line x1="6" y1="6" x2="18" y2="18"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="envModalBanner" class="settings-banner" hidden></div>
+
+                <div id="envSchemaSummaryBar" class="env-schema-bar" hidden>
+                    <div class="env-schema-bar-info">
+                        <span class="env-schema-pill">XSD</span>
+                        <span id="envSchemaMeta" class="env-summary-meta"></span>
+                    </div>
+                    <button type="button" id="btnToggleSchemaEditor" class="btn-secondary-sm">Change XSD</button>
+                </div>
+
+                <div id="envSchemaEditor" class="env-schema-editor">
+                    <div class="env-toolbar">
+                        <input type="file" id="envXsdFile" accept=".xsd,.xml,text/xml,application/xml" hidden>
+                        <button type="button" id="btnUploadXsd" class="btn-secondary-sm">Upload .xsd</button>
+                        <button type="button" id="btnLoadSampleXsd" class="btn-secondary-sm">Sample XSD</button>
+                        <button type="button" id="btnClearXsd" class="btn-secondary-sm">Clear</button>
+                        <button type="button" id="btnInspectXsd" class="btn-primary-sm">Load Fields</button>
+                    </div>
+                    <textarea id="envXsdInput" class="env-code-area" rows="7" spellcheck="false"
+                              placeholder="Paste your XML Schema (&lt;xs:schema ...&gt;) here or upload an .xsd file..."></textarea>
+                </div>
+
+                <div id="envMappingSection" class="env-mapping-section" hidden>
+                    <div class="env-filter-bar">
+                        <label class="env-filter-check" for="envShowOptional">
+                            <input type="checkbox" id="envShowOptional">
+                            <span>Show optional fields <span id="envOptionalCount" class="env-count-muted"></span></span>
+                        </label>
+                        <label class="env-filter-check" for="envShowJmsCol" title="Copy selected XML values onto JMS String Properties">
+                            <input type="checkbox" id="envShowJmsCol">
+                            <span>JMS header mapping</span>
+                        </label>
+
+                        <div class="env-filter-right">
+                            <div id="envRootGroup" class="env-option-group" hidden>
+                                <label for="envRootElement">Root</label>
+                                <select id="envRootElement"></select>
+                            </div>
+                            <div class="env-option-group">
+                                <label for="envJmsFormat">Send as</label>
+                                <select id="envJmsFormat">
+                                    <option value="TEXT_MESSAGE">TextMessage (XML)</option>
+                                    <option value="BYTES_MESSAGE">BytesMessage (UTF-8)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="env-table-wrapper">
+                        <table id="envFieldsTable" class="env-fields-table hide-jms-col">
+                            <thead>
+                                <tr>
+                                    <th class="col-use"></th>
+                                    <th class="col-field">Field</th>
+                                    <th class="col-val">Value / Generator</th>
+                                    <th class="col-jms">JMS Header</th>
+                                </tr>
+                            </thead>
+                            <tbody id="envFieldsTbody"></tbody>
+                        </table>
+                    </div>
+
+                    <div class="env-preview-panel">
+                        <div class="env-preview-header">
+                            <div class="env-preview-meta">
+                                <button type="button" id="btnPreviewEnvelope" class="btn-secondary-sm">Preview &amp; Validate XML</button>
+                                <span id="envValidationBadge" class="envelope-badge" hidden></span>
+                                <span id="envByteCount" class="env-byte-meta"></span>
+                            </div>
+                            <button type="button" id="btnTogglePreviewCode" class="btn-link-sm" hidden>Hide preview</button>
+                        </div>
+                        <div id="envPreviewContainer" hidden>
+                            <div id="envMirroredPropsPreview" class="env-jms-preview" hidden></div>
+                            <pre id="envPreviewOutput" class="env-preview-code"></pre>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-actions env-footer-actions">
+                    <button type="button" id="btnSaveEnvelope" class="btn-modal save">Save Envelope</button>
+                    <button type="button" id="btnCancelEnvelope" class="btn-modal cancel">Cancel</button>
+                </div>
+            </div>
+        </div>
 
         <div class="footer">
             <span id="appVersion"></span>Developed &amp; Maintained by <a href="https://prospectum-ict.nl" target="_blank" rel="noopener noreferrer">Prospectum-ICT</a>
