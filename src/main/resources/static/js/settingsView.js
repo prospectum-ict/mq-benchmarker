@@ -210,7 +210,7 @@ function describeUriTuning(t) {
         tags.push(`+${extraNodes} node(s)`);
     }
     if (hasTuning) {
-        tags.push('URI tuned');
+        tags.push('URI options');
     }
     if (tags.length === 0) {
         return '';

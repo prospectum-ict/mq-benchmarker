@@ -13,10 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Support for XML namespaces, named `complexType` / `simpleType` definitions, enumerations, required/optional attributes, `xs:choice` exclusivity, optional containers, and repeating `maxOccurs="unbounded"` elements.
   - Pre-compiled zero-regex template engine supporting `{{uuid}}`, `{{runId}}`, `{{timestamp}}`, `{{date}}`, `{{epochMs}}`, `{{seq}}`, `{{destination}}`, and automatic `{{payload}}` byte-size padding.
   - Optional XML-to-JMS String property mirroring and live in-browser XSD validation preview.
-- **Live Client URI Builder, HA / Failover & Production Tuning:**
+- **Live Client URI Builder, HA / Failover & Client URI Options:**
   - Full-width **Effective URI** bar on the *Benchmark* view with protocol/HA status badge, secret masking, warnings, and one-click copy.
   - Protocol-aware multi-node URI compiler (`ConnectionUriBuilder`) for Artemis CORE (`(tcp://...)?ha=true...`) and AMQP 1.0 (`failover:(amqp://...)?...` with automatic `failover.nested.transport.*` and `failover.nested.amqp.*` translation for Qpid JMS).
-  - Support for all 12 production tuning parameters (`ha`, `reconnectAttempts`, `initialConnectAttempts`, `retryInterval`, `retryIntervalMultiplier`, `maxRetryInterval`, `clientFailureCheckPeriod`, `connectionTTL`, `confirmationWindowSize`, `useTopologyForLoadBalancing`, `consumerWindowSize`, `producerWindowSize`), plus AMQP prefetch, async sends/acks, `tcpNoDelay`, TLS hostname verification toggle, and custom query parameters.
+  - Support for all 12 production failover & URI parameters (`ha`, `reconnectAttempts`, `initialConnectAttempts`, `retryInterval`, `retryIntervalMultiplier`, `maxRetryInterval`, `clientFailureCheckPeriod`, `connectionTTL`, `confirmationWindowSize`, `useTopologyForLoadBalancing`, `consumerWindowSize`, `producerWindowSize`), plus AMQP prefetch, async sends/acks, `tcpNoDelay`, TLS hostname verification toggle, and custom query parameters.
   - Built-in heartbeat validation warning when `connectionTTL < 2 × clientFailureCheckPeriod` and reattachment guidance for `confirmationWindowSize`.
   - One-click **Load Production Guidance** preset and persistent `uriTuning` storage per Broker Profile in `/data/benchmarker-config.json`.
 - **Fault-Tolerant Failover Recovery:**

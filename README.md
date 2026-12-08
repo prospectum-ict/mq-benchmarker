@@ -6,9 +6,15 @@
 [![Spring Boot](https://img.shields.io/badge/Spring_Boot-4.2-6db33f?logo=springboot)](https://spring.io/projects/spring-boot)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**MQ Benchmarker** is a lightweight, self-contained performance analytics and load-testing web application for enterprise message brokers, built with **Java 25 LTS** and **Spring Boot 4.2**.
+**MQ Benchmarker** is a self-contained, enterprise-grade performance analytics and load-testing web application for enterprise message brokers, built with **Java 25 LTS** and **Spring Boot 4.2**.
 
-Designed for integration architects, platform engineers, and middleware teams, MQ Benchmarker combines high-throughput pooled traffic generation with real-world enterprise testing needs: **live client URI tuning**, **active HA/failover recovery**, **reusable JMS headers**, and **strict XSD-validated XML message envelopes**.
+Designed for integration architects, platform engineers, and middleware teams, MQ Benchmarker combines high-throughput pooled traffic generation with real-world enterprise testing needs: **live client URI options**, **active HA/failover recovery**, **reusable JMS headers**, and **strict XSD-validated XML message envelopes**.
+
+![MQ Benchmarker — Live Throughput, Failover & Telemetry](docs/screenshots/benchmark-running.png)
+
+| XML / XSD Message Envelope | Custom & Org Default Headers | HA / Failover & Client URI Options |
+| :---: | :---: | :---: |
+| ![XML / XSD Envelope](docs/screenshots/xsd-envelope-modal.png) | ![Custom JMS Headers](docs/screenshots/custom-headers-modal.png) | ![HA & Client URI Options](docs/screenshots/ha-uri-options-modal.png) |
 
 ---
 
@@ -16,11 +22,11 @@ Designed for integration architects, platform engineers, and middleware teams, M
 
 - **Multi-Protocol Messaging:** Native support for **Apache Artemis** and **Red Hat AMQ Broker** over both **CORE** (`artemis-jakarta-client`) and **AMQP 1.0** (`qpid-jms-client`), backed by high-throughput JMS connection pooling (`pooled-jms`).
 - **Flexible Topologies:** Execute tests as `SENDER`, `RECEIVER`, `REQUESTER`, `RESPONDER`, or `BOTH` across dynamically indexed queue patterns (`benchmark.q.{n}` and `benchmark.q.{n}.REPLY`).
-- **Live Client URI Builder & Fault-Tolerant HA/Failover:** Full-width real-time **Effective URI** bar with automatic secret masking, multi-node cluster/failover URI generation, 12 curated production tuning parameters, and resilient worker recovery (`RECONNECTING` state with exponential backoff) that absorbs broker failover windows without aborting the run.
+- **Live Client URI Builder & Fault-Tolerant HA/Failover:** Full-width real-time **Effective URI** bar with automatic secret masking, multi-node cluster/failover URI generation, 12 curated URI parameters, and resilient worker recovery (`RECONNECTING` state with exponential backoff) that absorbs broker failover windows without aborting the run.
 - **Custom & Organization Default JMS Headers:** Define reusable default JMS properties (such as `messageId`, `conversationId`, `traceparent`, or `tenant_id`) in **Settings**, with non-destructive per-run overrides on the **Benchmark** view and zero-regex dynamic placeholders.
 - **XML / XSD Message Envelope Engine:** Upload or paste any `.xsd` schema (XXE-hardened) to generate strictly valid XML payloads (`TextMessage` or UTF-8 `BytesMessage`) at high throughput, including XML-to-JMS property mirroring, automatic payload byte-size padding, and live in-browser XSD validation.
 - **Live Telemetry & Console:** Real-time message counters, throughput rates (`msg/s`), connection recovery status, remaining test duration, and color-coded live execution logs in a responsive dark-mode web UI.
-- **Encrypted Persistent Profiles:** Manage reusable **Auth Profiles**, **Broker Profiles** (including per-profile HA & URI tuning), **Organization Default Headers**, and **XSD Envelopes** persisted atomically to `/data/benchmarker-config.json` with **AES-256-GCM** password encryption at rest—stored passwords are never sent back to the browser.
+- **Encrypted Persistent Profiles:** Manage reusable **Auth Profiles**, **Broker Profiles** (including per-profile HA & URI options), **Organization Default Headers**, and **XSD Envelopes** persisted atomically to `/data/benchmarker-config.json` with **AES-256-GCM** password encryption at rest—stored passwords are never sent back to the browser.
 - **Hardened Rootless Container:** Built on **Java 25 LTS** and **Spring Boot 4.2**, protected by strict **CSP** (`script-src 'self'`), **XXE** protections, and **CSRF** tokens, packaged in a shell-less **Google Distroless** image (`gcr.io/distroless/java25-debian13:nonroot`, UID/GID `65532`), and continuously scanned with **Trivy**.
 
 ---
@@ -112,7 +118,7 @@ volumes:
 
 ---
 
-## HA / Failover & Client URI Tuning
+## HA / Failover & Client URI Options
 
 MQ Benchmarker builds protocol-native client connection URIs in real time and displays the masked result in the full-width **Effective URI** bar before and during every test:
 
@@ -243,8 +249,8 @@ docker build -t mq-benchmarker:0.6.0 .
 - [ ] **LavinMQ** — AMQP 0-9-1 & MQTT
 - [ ] **NATS** — NATS Core (in-memory) & JetStream (persistent streams)
 - [ ] **IBM MQ** — Native MQI (`SVRCONN` channel support) & AMQP 1.0
-- [ ] **Latency Histograms & Reporting** — p50 / p95 / p99 percentiles and exportable run reports
-- [ ] **Enterprise Multi-User SSO** — Native OIDC / ADFS integration with role-based access
+- [ ] **Latency Histograms & Reporting** — Warmup phase, p50 / p99 / p99.9 percentiles, and exportable run reports
+- [ ] **Distributed Multi-Node Orchestration** — Coordinated multi-worker runs to scale beyond single-host NIC limits
 
 ---
 

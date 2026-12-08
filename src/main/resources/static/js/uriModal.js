@@ -271,9 +271,9 @@ function summarizeConfiguration(state, protocol, brokerUrl) {
         parts.push(`${nodeCount} nodes`);
     }
     if (tuned) {
-        parts.push('Tuned');
+        parts.push(parts.length > 0 ? 'Custom' : 'Custom URI');
     }
-    return parts.length > 0 ? parts.join(' • ') : 'Tuned';
+    return parts.length > 0 ? parts.join(' • ') : 'Default URI';
 }
 
 function openUriModal(target, defaultActiveOnOpen) {
