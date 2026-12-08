@@ -1,5 +1,25 @@
+/*
+ * Copyright 2026 Prospectum-ICT B.V.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 package nl.prospectumict.mqbenchmarker;
 
+import nl.prospectumict.mqbenchmarker.envelope.XmlEnvelopeConfig;
+import nl.prospectumict.mqbenchmarker.envelope.XmlEnvelopeConfig.FieldRule;
+import nl.prospectumict.mqbenchmarker.envelope.XmlEnvelopeConfig.JmsPayloadFormat;
+import nl.prospectumict.mqbenchmarker.headers.CustomHeadersConfig;
+import nl.prospectumict.mqbenchmarker.headers.CustomHeadersConfig.HeaderRule;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,6 +35,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -22,6 +43,30 @@ import java.util.UUID;
 public class ConfigStorageService {
 
     private static final Logger log = LoggerFactory.getLogger(ConfigStorageService.class);
+
+    private static final List<String> URI_TUNING_KEYS = List.of(
+            "enabled",
+            "haEnabled",
+            "additionalNodes",
+            "reconnectAttempts",
+            "initialConnectAttempts",
+            "retryIntervalMs",
+            "retryIntervalMultiplier",
+            "maxRetryIntervalMs",
+            "clientFailureCheckPeriodMs",
+            "connectionTtlMs",
+            "confirmationWindowSize",
+            "topologyDiscovery",
+            "randomizeNodes",
+            "sendMode",
+            "asyncAcks",
+            "consumerWindowSize",
+            "producerWindowSize",
+            "amqpPrefetch",
+            "tcpNoDelay",
+            "verifyHost",
+            "customParams"
+    );
 
     private static final class ConfigEntry extends LinkedHashMap<String, Object> {
         private static final long serialVersionUID = 1L;
@@ -55,10 +100,164 @@ public class ConfigStorageService {
             publicAuth.add(view);
         }
 
+        List<ConfigEntry> publicBrokers = new ArrayList<>();
+        for (ConfigEntry broker : toEntryList(stored.get("brokerProfiles"))) {
+            broker.put("uriTuning", sanitizeUriTuning(broker.get("uriTuning")));
+            publicBrokers.add(broker);
+        }
+
         ConfigEntry result = new ConfigEntry();
         result.put("authProfiles", publicAuth);
-        result.put("brokerProfiles", toEntryList(stored.get("brokerProfiles")));
+        result.put("brokerProfiles", publicBrokers);
+        result.put("xmlEnvelopeConfig", toEnvelopeEntry(parseXmlEnvelopeConfig(stored.get("xmlEnvelopeConfig"))));
+        result.put("customHeadersConfig", toHeadersEntry(parseCustomHeadersConfig(stored.get("customHeadersConfig"))));
         return result;
+    }
+
+    public synchronized XmlEnvelopeConfig getXmlEnvelopeConfig() {
+        ConfigEntry stored = loadOrInitInternal();
+        return parseXmlEnvelopeConfig(stored.get("xmlEnvelopeConfig"));
+    }
+
+    public synchronized XmlEnvelopeConfig saveXmlEnvelopeConfig(XmlEnvelopeConfig config) {
+        XmlEnvelopeConfig normalized = config != null
+                ? config
+                : new XmlEnvelopeConfig(false, "", null, JmsPayloadFormat.TEXT_MESSAGE, List.of());
+
+        ConfigEntry stored = loadOrInitInternal();
+        stored.put("schemaVersion", 3);
+        stored.put("xmlEnvelopeConfig", toEnvelopeEntry(normalized));
+        persistAtomically(stored);
+        return normalized;
+    }
+
+    public synchronized CustomHeadersConfig getCustomHeadersConfig() {
+        ConfigEntry stored = loadOrInitInternal();
+        return parseCustomHeadersConfig(stored.get("customHeadersConfig"));
+    }
+
+    public synchronized CustomHeadersConfig saveCustomHeadersConfig(CustomHeadersConfig config) {
+        CustomHeadersConfig normalized = config != null
+                ? config
+                : CustomHeadersConfig.disabled();
+
+        ConfigEntry stored = loadOrInitInternal();
+        stored.put("schemaVersion", 3);
+        stored.put("customHeadersConfig", toHeadersEntry(normalized));
+        persistAtomically(stored);
+        return normalized;
+    }
+
+    public CustomHeadersConfig parseCustomHeadersConfig(Object raw) {
+        if (!(raw instanceof Map<?, ?> map)) {
+            return CustomHeadersConfig.disabled();
+        }
+
+        boolean enabled = Boolean.parseBoolean(str(map.get("enabled")));
+        List<HeaderRule> rules = new ArrayList<>();
+
+        if (map.get("headers") instanceof List<?> rawList) {
+            for (Object item : rawList) {
+                if (item instanceof Map<?, ?> hMap) {
+                    String name = str(hMap.get("name")).trim();
+                    if (name.isEmpty()) {
+                        continue;
+                    }
+                    String valueTemplate = hMap.get("valueTemplate") != null
+                            ? String.valueOf(hMap.get("valueTemplate"))
+                            : "";
+                    boolean ruleEnabled = hMap.get("enabled") == null
+                            || Boolean.parseBoolean(str(hMap.get("enabled")));
+                    rules.add(new HeaderRule(name, valueTemplate, ruleEnabled));
+                }
+            }
+        }
+
+        return new CustomHeadersConfig(enabled, List.copyOf(rules));
+    }
+
+    private ConfigEntry toHeadersEntry(CustomHeadersConfig config) {
+        List<ConfigEntry> serializedHeaders = new ArrayList<>();
+        if (config.headers() != null) {
+            for (HeaderRule rule : config.headers()) {
+                ConfigEntry hEntry = new ConfigEntry();
+                hEntry.put("name", rule.name());
+                hEntry.put("valueTemplate", rule.valueTemplate() != null ? rule.valueTemplate() : "");
+                hEntry.put("enabled", rule.enabled());
+                serializedHeaders.add(hEntry);
+            }
+        }
+
+        ConfigEntry entry = new ConfigEntry();
+        entry.put("enabled", config.enabled());
+        entry.put("headers", serializedHeaders);
+        return entry;
+    }
+
+    public XmlEnvelopeConfig parseXmlEnvelopeConfig(Object raw) {
+        if (!(raw instanceof Map<?, ?> map)) {
+            return new XmlEnvelopeConfig(false, "", null, JmsPayloadFormat.TEXT_MESSAGE, List.of());
+        }
+
+        boolean enabled = Boolean.parseBoolean(str(map.get("enabled")));
+        String xsdContent = str(map.get("xsdContent"));
+        String rootEl = str(map.get("rootElement")).trim();
+        String rootElement = rootEl.isEmpty() ? null : rootEl;
+
+        String rawFormat = str(map.get("jmsFormat")).trim().toUpperCase(Locale.ROOT);
+        JmsPayloadFormat jmsFormat = "BYTES_MESSAGE".equals(rawFormat)
+                ? JmsPayloadFormat.BYTES_MESSAGE
+                : JmsPayloadFormat.TEXT_MESSAGE;
+
+        List<FieldRule> rules = new ArrayList<>();
+        if (map.get("fieldRules") instanceof List<?> rawRules) {
+            for (Object item : rawRules) {
+                if (item instanceof Map<?, ?> rMap) {
+                    String path = str(rMap.get("path")).trim();
+                    if (path.isEmpty()) {
+                        continue;
+                    }
+                    boolean ruleEnabled = Boolean.parseBoolean(str(rMap.get("enabled")));
+                    String valueTemplate = rMap.get("valueTemplate") != null
+                            ? String.valueOf(rMap.get("valueTemplate"))
+                            : "";
+                    boolean mirror = Boolean.parseBoolean(str(rMap.get("mirrorToJmsProperty")));
+                    String propName = str(rMap.get("jmsPropertyName")).trim();
+                    rules.add(new FieldRule(
+                            path,
+                            ruleEnabled,
+                            valueTemplate,
+                            mirror,
+                            propName.isEmpty() ? null : propName
+                    ));
+                }
+            }
+        }
+
+        return new XmlEnvelopeConfig(enabled, xsdContent, rootElement, jmsFormat, List.copyOf(rules));
+    }
+
+    private ConfigEntry toEnvelopeEntry(XmlEnvelopeConfig config) {
+        List<ConfigEntry> serializedRules = new ArrayList<>();
+        if (config.fieldRules() != null) {
+            for (FieldRule rule : config.fieldRules()) {
+                ConfigEntry rEntry = new ConfigEntry();
+                rEntry.put("path", rule.path());
+                rEntry.put("enabled", rule.enabled());
+                rEntry.put("valueTemplate", rule.valueTemplate() != null ? rule.valueTemplate() : "");
+                rEntry.put("mirrorToJmsProperty", rule.mirrorToJmsProperty());
+                rEntry.put("jmsPropertyName", rule.jmsPropertyName() != null ? rule.jmsPropertyName() : "");
+                serializedRules.add(rEntry);
+            }
+        }
+
+        ConfigEntry entry = new ConfigEntry();
+        entry.put("enabled", config.enabled());
+        entry.put("xsdContent", config.xsdContent() != null ? config.xsdContent() : "");
+        entry.put("rootElement", config.rootElement() != null ? config.rootElement() : "");
+        entry.put("jmsFormat", (config.jmsFormat() != null ? config.jmsFormat() : JmsPayloadFormat.TEXT_MESSAGE).name());
+        entry.put("fieldRules", serializedRules);
+        return entry;
     }
 
     public synchronized Map<String, Object> saveAuthProfile(Map<String, Object> input) {
@@ -97,6 +296,7 @@ public class ConfigStorageService {
         updated.put("encryptedPassword", encryptedPassword);
 
         upsertById(profiles, id, updated);
+        stored.put("schemaVersion", 3);
         stored.put("authProfiles", profiles);
         persistAtomically(stored);
         return getPublicSettings();
@@ -111,6 +311,7 @@ public class ConfigStorageService {
         }
         List<ConfigEntry> authProfiles = toEntryList(stored.get("authProfiles"));
         authProfiles.removeIf(a -> id.equals(str(a.get("id"))));
+        stored.put("schemaVersion", 3);
         stored.put("authProfiles", authProfiles);
         persistAtomically(stored);
         return true;
@@ -142,8 +343,10 @@ public class ConfigStorageService {
         updated.put("queuePattern", strOrDefault(input.get("queuePattern"), "benchmark.q.{n}"));
         updated.put("replyQueuePattern", strOrDefault(input.get("replyQueuePattern"), "benchmark.q.{n}.REPLY"));
         updated.put("defaultQueues", parsePositiveInt(input.get("defaultQueues"), 2));
+        updated.put("uriTuning", sanitizeUriTuning(input.get("uriTuning")));
 
         upsertById(brokers, id, updated);
+        stored.put("schemaVersion", 3);
         stored.put("brokerProfiles", brokers);
         persistAtomically(stored);
         return getPublicSettings();
@@ -153,6 +356,7 @@ public class ConfigStorageService {
         ConfigEntry stored = loadOrInitInternal();
         List<ConfigEntry> brokers = toEntryList(stored.get("brokerProfiles"));
         brokers.removeIf(b -> id.equals(str(b.get("id"))));
+        stored.put("schemaVersion", 3);
         stored.put("brokerProfiles", brokers);
         persistAtomically(stored);
     }
@@ -167,12 +371,30 @@ public class ConfigStorageService {
         ConfigEntry stored = loadOrInitInternal();
         String brokerProfileId = runtimeConfig.remove("brokerProfileId");
         String authProfileId = runtimeConfig.remove("authProfileId");
+        String explicitUriEnabled = runtimeConfig.remove("uriTuningEnabled");
+        boolean allowSavedUriTuning = !"false".equalsIgnoreCase(explicitUriEnabled);
 
-        if ((authProfileId == null || authProfileId.isBlank())
-                && brokerProfileId != null && !brokerProfileId.isBlank()) {
-            ConfigEntry broker = findById(toEntryList(stored.get("brokerProfiles")), brokerProfileId);
-            if (broker != null) {
+        ConfigEntry broker = (brokerProfileId != null && !brokerProfileId.isBlank())
+                ? findById(toEntryList(stored.get("brokerProfiles")), brokerProfileId)
+                : null;
+
+        if (broker != null) {
+            if (authProfileId == null || authProfileId.isBlank()) {
                 authProfileId = str(broker.get("authProfileId"));
+            }
+            if (allowSavedUriTuning && broker.get("uriTuning") instanceof Map<?, ?> savedTuning) {
+                boolean savedEnabled = !"false".equalsIgnoreCase(str(savedTuning.get("enabled")));
+                if (savedEnabled) {
+                    for (String key : URI_TUNING_KEYS) {
+                        if ("enabled".equals(key)) {
+                            continue;
+                        }
+                        String savedVal = str(savedTuning.get(key)).trim();
+                        if (!savedVal.isEmpty() && !runtimeConfig.containsKey(key)) {
+                            runtimeConfig.put(key, savedVal);
+                        }
+                    }
+                }
             }
         }
 
@@ -213,7 +435,7 @@ public class ConfigStorageService {
     }
 
     private ConfigEntry migrateLegacyServers(ConfigEntry legacy) {
-        log.info("Migrating legacy v0.4.x server presets to encrypted v2 profile format");
+        log.info("Migrating legacy v0.4.x server presets to encrypted v3 profile format");
         List<ConfigEntry> authProfiles = new ArrayList<>();
         List<ConfigEntry> brokerProfiles = new ArrayList<>();
 
@@ -244,14 +466,17 @@ public class ConfigStorageService {
             broker.put("queuePattern", "benchmark.q.{n}");
             broker.put("replyQueuePattern", "benchmark.q.{n}.REPLY");
             broker.put("defaultQueues", 2);
+            broker.put("uriTuning", new ConfigEntry());
             brokerProfiles.add(broker);
         }
 
-        ConfigEntry v2 = new ConfigEntry();
-        v2.put("schemaVersion", 2);
-        v2.put("authProfiles", authProfiles);
-        v2.put("brokerProfiles", brokerProfiles);
-        return v2;
+        ConfigEntry v3 = new ConfigEntry();
+        v3.put("schemaVersion", 3);
+        v3.put("authProfiles", authProfiles);
+        v3.put("brokerProfiles", brokerProfiles);
+        v3.put("xmlEnvelopeConfig", toEnvelopeEntry(parseXmlEnvelopeConfig(null)));
+        v3.put("customHeadersConfig", toHeadersEntry(CustomHeadersConfig.disabled()));
+        return v3;
     }
 
     private ConfigEntry buildDefaultConfig() {
@@ -274,6 +499,7 @@ public class ConfigStorageService {
         coreBroker.put("queuePattern", "benchmark.q.{n}");
         coreBroker.put("replyQueuePattern", "benchmark.q.{n}.REPLY");
         coreBroker.put("defaultQueues", 2);
+        coreBroker.put("uriTuning", new ConfigEntry());
 
         ConfigEntry amqpBroker = new ConfigEntry();
         amqpBroker.put("id", "brk-local-amqp");
@@ -286,11 +512,14 @@ public class ConfigStorageService {
         amqpBroker.put("queuePattern", "benchmark.q.{n}");
         amqpBroker.put("replyQueuePattern", "benchmark.q.{n}.REPLY");
         amqpBroker.put("defaultQueues", 2);
+        amqpBroker.put("uriTuning", new ConfigEntry());
 
         ConfigEntry defaults = new ConfigEntry();
-        defaults.put("schemaVersion", 2);
+        defaults.put("schemaVersion", 3);
         defaults.put("authProfiles", new ArrayList<>(List.of(auth)));
         defaults.put("brokerProfiles", new ArrayList<>(List.of(coreBroker, amqpBroker)));
+        defaults.put("xmlEnvelopeConfig", toEnvelopeEntry(parseXmlEnvelopeConfig(null)));
+        defaults.put("customHeadersConfig", toHeadersEntry(CustomHeadersConfig.disabled()));
         return defaults;
     }
 
@@ -321,6 +550,20 @@ public class ConfigStorageService {
         }
     }
 
+    private ConfigEntry sanitizeUriTuning(Object raw) {
+        ConfigEntry clean = new ConfigEntry();
+        if (!(raw instanceof Map<?, ?> map)) {
+            return clean;
+        }
+        for (String key : URI_TUNING_KEYS) {
+            String val = str(map.get(key)).trim();
+            if (!val.isEmpty()) {
+                clean.put(key, val);
+            }
+        }
+        return clean;
+    }
+
     private List<ConfigEntry> toEntryList(Object raw) {
         List<ConfigEntry> result = new ArrayList<>();
         if (raw instanceof List<?> list) {
@@ -336,7 +579,9 @@ public class ConfigStorageService {
     }
 
     private ConfigEntry findById(List<ConfigEntry> list, String id) {
-        if (id == null || id.isEmpty()) return null;
+        if (id == null || id.isEmpty()) {
+            return null;
+        }
         return list.stream().filter(m -> id.equals(str(m.get("id")))).findFirst().orElse(null);
     }
 

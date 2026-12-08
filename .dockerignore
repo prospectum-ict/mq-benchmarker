@@ -1,8 +1,9 @@
-data/
-target/
 .git/
 .github/
 .vscode/
 .idea/
 *.md
+data/
+docs/
+target/
 LICENSE

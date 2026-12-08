@@ -16,17 +16,31 @@
 package nl.prospectumict.mqbenchmarker;
 
 import jakarta.annotation.PreDestroy;
+import jakarta.jms.BytesMessage;
 import jakarta.jms.Connection;
 import jakarta.jms.ConnectionFactory;
 import jakarta.jms.DeliveryMode;
 import jakarta.jms.Destination;
 import jakarta.jms.JMSException;
+import jakarta.jms.JMSSecurityException;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Queue;
 import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
+import nl.prospectumict.mqbenchmarker.envelope.CompiledXmlEnvelope;
+import nl.prospectumict.mqbenchmarker.envelope.CompiledXmlEnvelope.JmsProperty;
+import nl.prospectumict.mqbenchmarker.envelope.CompiledXmlEnvelope.RenderedEnvelope;
+import nl.prospectumict.mqbenchmarker.envelope.XmlEnvelopeConfig;
+import nl.prospectumict.mqbenchmarker.envelope.XmlEnvelopeConfig.JmsPayloadFormat;
+import nl.prospectumict.mqbenchmarker.envelope.XsdEnvelopeParser;
+import nl.prospectumict.mqbenchmarker.envelope.XsdSchemaDescriptor;
+import nl.prospectumict.mqbenchmarker.headers.CompiledCustomHeaders;
+import nl.prospectumict.mqbenchmarker.headers.CustomHeadersConfig;
+import nl.prospectumict.mqbenchmarker.uri.ConnectionUriBuilder;
+import nl.prospectumict.mqbenchmarker.uri.ConnectionUriBuilder.BuildResult;
+import nl.prospectumict.mqbenchmarker.uri.ConnectionUriConfig;
 import org.apache.activemq.artemis.jms.client.ActiveMQConnectionFactory;
 import org.apache.qpid.jms.JmsConnectionFactory;
 import org.messaginghub.pooled.jms.JmsPoolConnectionFactory;
@@ -39,12 +53,14 @@ import org.springframework.stereotype.Service;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -62,7 +78,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
     private static final Logger logger = LoggerFactory.getLogger(BenchmarkEngine.class);
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final int MAX_LOG_LINES = 15;
+    private static final long RECONNECT_LOG_THROTTLE_MS = 5_000L;
 
+    private final XsdEnvelopeParser xsdParser = new XsdEnvelopeParser();
     private final ConcurrentLinkedDeque<String> uiLogs = new ConcurrentLinkedDeque<>();
     private final List<DefaultMessageListenerContainer> consumerContainers = new CopyOnWriteArrayList<>();
     private final ScheduledExecutorService watchdogExecutor;
@@ -74,10 +92,12 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
     private final AtomicBoolean isPurging = new AtomicBoolean(false);
     private final AtomicBoolean isStopping = new AtomicBoolean(false);
+    private final AtomicBoolean inReconnectWindow = new AtomicBoolean(false);
 
     private final AtomicLong producedCount = new AtomicLong(0);
     private final AtomicLong consumedCount = new AtomicLong(0);
     private final AtomicLong claimedMessages = new AtomicLong(0);
+    private final AtomicLong lastReconnectLogMs = new AtomicLong(0);
     private final AtomicInteger activeProducers = new AtomicInteger(0);
 
     private long lastProduced = 0;
@@ -162,6 +182,18 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
     }
 
     public synchronized void start(Map<String, String> config) {
+        start(config, null, null);
+    }
+
+    public synchronized void start(Map<String, String> config, XmlEnvelopeConfig xmlEnvelopeConfig) {
+        start(config, xmlEnvelopeConfig, null);
+    }
+
+    public synchronized void start(
+            Map<String, String> config,
+            XmlEnvelopeConfig xmlEnvelopeConfig,
+            CustomHeadersConfig customHeadersConfig
+    ) {
         String role = config.getOrDefault("role", "BOTH").trim().toUpperCase(Locale.ROOT);
         addUiLog("[INIT] Start request received for Role: " + role);
 
@@ -170,10 +202,18 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             return;
         }
 
-        String brokerUrl = config.getOrDefault("brokerUrl", "tcp://localhost:61616").trim();
         String username = config.getOrDefault("username", "artemis");
         String password = config.getOrDefault("password", "artemis");
-        String protocol = config.getOrDefault("protocol", "CORE").trim().toUpperCase(Locale.ROOT);
+
+        ConnectionUriConfig uriConfig = ConnectionUriConfig.fromMap(config);
+        BuildResult builtUri = ConnectionUriBuilder.build(uriConfig);
+        final String effectiveUri = builtUri.effectiveUri();
+        final String protocol = builtUri.protocol();
+        for (String warning : builtUri.warnings()) {
+            addUiLog("[WARN] " + warning);
+        }
+
+        final int maxProducerRecoveryAttempts = resolveMaxRecoveryAttempts(builtUri, uriConfig);
 
         String rawQueuePattern = config.getOrDefault("queuePattern", "benchmark.q.{n}").trim();
         if (rawQueuePattern.isEmpty()) {
@@ -196,6 +236,43 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         boolean persistent = Boolean.parseBoolean(config.getOrDefault("persistent", "true"));
         boolean doPurge = Boolean.parseBoolean(config.getOrDefault("purgeQueues", "true"));
 
+        final String runId = UUID.randomUUID().toString();
+
+        final CompiledXmlEnvelope compiledEnvelope;
+        if (xmlEnvelopeConfig != null && xmlEnvelopeConfig.enabled()) {
+            try {
+                XsdSchemaDescriptor schema = xsdParser.parse(
+                        xmlEnvelopeConfig.xsdContent(),
+                        xmlEnvelopeConfig.rootElement()
+                );
+                compiledEnvelope = CompiledXmlEnvelope.compile(schema, xmlEnvelopeConfig, runId, payloadSize);
+                addUiLog("[ENV] Custom XML envelope active (<" + schema.selectedRoot()
+                        + ">, " + compiledEnvelope.jmsFormat() + ", runId=" + runId + ")");
+            } catch (Exception e) {
+                addUiLog("[ERR] Invalid XSD envelope configuration: " + e.getMessage());
+                return;
+            }
+        } else {
+            compiledEnvelope = null;
+        }
+
+        final CompiledCustomHeaders compiledHeaders;
+        if (customHeadersConfig != null && customHeadersConfig.enabled()) {
+            try {
+                CompiledCustomHeaders candidate = CompiledCustomHeaders.compile(customHeadersConfig, runId);
+                compiledHeaders = candidate.isEmpty() ? null : candidate;
+                if (compiledHeaders != null) {
+                    addUiLog("[HDR] Custom JMS headers active (" + compiledHeaders.size()
+                            + " header(s), runId=" + runId + ")");
+                }
+            } catch (Exception e) {
+                addUiLog("[ERR] Invalid custom headers configuration: " + e.getMessage());
+                return;
+            }
+        } else {
+            compiledHeaders = null;
+        }
+
         if (queues > 1 && !queuePattern.contains("{n}")) {
             addUiLog("[INFO] Pattern '" + queuePattern + "' has no {n}; appending .1.." + queues + " automatically.");
         }
@@ -209,6 +286,8 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         producedCount.set(0);
         consumedCount.set(0);
         claimedMessages.set(0);
+        inReconnectWindow.set(false);
+        lastReconnectLogMs.set(0);
         lastProduced = 0;
         lastConsumed = 0;
         endTime = 0;
@@ -220,12 +299,13 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         Thread.ofPlatform().name("benchmark-starter").start(() -> {
             try {
                 if ("AMQP".equals(protocol)) {
-                    String amqpUrl = buildAmqpUrl(brokerUrl);
-                    underlyingConnectionFactory = new JmsConnectionFactory(username, password, amqpUrl);
-                    addUiLog("[CONN] Connecting via AMQP 1.0 -> " + maskUrlSecrets(amqpUrl));
+                    underlyingConnectionFactory = new JmsConnectionFactory(username, password, effectiveUri);
+                    String modeLabel = builtUri.haActive() ? "AMQP 1.0 (Failover)" : "AMQP 1.0";
+                    addUiLog("[CONN] Connecting via " + modeLabel + " -> " + ConnectionUriBuilder.maskSecrets(effectiveUri));
                 } else {
-                    underlyingConnectionFactory = new ActiveMQConnectionFactory(brokerUrl, username, password);
-                    addUiLog("[CONN] Connecting via Artemis CORE -> " + maskUrlSecrets(brokerUrl));
+                    underlyingConnectionFactory = new ActiveMQConnectionFactory(effectiveUri, username, password);
+                    String modeLabel = builtUri.haActive() ? "Artemis CORE (HA)" : "Artemis CORE";
+                    addUiLog("[CONN] Connecting via " + modeLabel + " -> " + ConnectionUriBuilder.maskSecrets(effectiveUri));
                 }
 
                 JmsPoolConnectionFactory pool = new JmsPoolConnectionFactory();
@@ -273,6 +353,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                         container.setConcurrentConsumers(cThreads);
                         container.setMessageListener(this);
                         container.setSessionTransacted(txEnabled);
+                        container.setRecoveryInterval(1000L);
                         container.initialize();
                         container.start();
                         consumerContainers.add(container);
@@ -290,9 +371,16 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                                 ? resolveQueueName(replyQueuePattern, q, queues)
                                 : null;
                         for (int t = 0; t < pThreads; t++) {
-                            producerExecutor.submit(() ->
-                                produceLoop(reqQueueName, repQueueName, payloadSize, txEnabled, persistent)
-                            );
+                            producerExecutor.submit(() -> produceLoop(
+                                    reqQueueName,
+                                    repQueueName,
+                                    payloadSize,
+                                    txEnabled,
+                                    persistent,
+                                    compiledEnvelope,
+                                    compiledHeaders,
+                                    maxProducerRecoveryAttempts
+                            ));
                         }
                     }
                 }
@@ -301,6 +389,20 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 stop();
             }
         });
+    }
+
+    private int resolveMaxRecoveryAttempts(BuildResult builtUri, ConnectionUriConfig uriConfig) {
+        Integer configured = uriConfig.reconnectAttempts();
+        if (configured != null) {
+            if (configured < 0) {
+                return -1; // Unlimited recovery while benchmark is running
+            }
+            if (configured == 0 && !builtUri.haActive()) {
+                return 3;  // Absorb brief socket hiccups, then stop worker
+            }
+            return Math.max(10, configured * 2);
+        }
+        return builtUri.haActive() ? -1 : 3;
     }
 
     private String resolveQueueName(String pattern, int index, int totalQueues) {
@@ -356,61 +458,144 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         addUiLog("[OK] Purge complete! Total of " + totalDrained.get() + " old messages removed.");
     }
 
-    private void produceLoop(String queueName, String replyQueueName, int payloadSize, boolean txEnabled, boolean persistent) {
-        JmsPoolConnectionFactory pool = pooledConnectionFactory;
-        if (pool == null) {
-            return;
-        }
-
-        String payload = "x".repeat(Math.max(1, payloadSize));
+    private void produceLoop(
+            String queueName,
+            String replyQueueName,
+            int payloadSize,
+            boolean txEnabled,
+            boolean persistent,
+            CompiledXmlEnvelope compiledEnvelope,
+            CompiledCustomHeaders compiledHeaders,
+            int maxRecoveryAttempts
+    ) {
+        String staticPayload = (compiledEnvelope == null) ? "x".repeat(Math.max(1, payloadSize)) : null;
         int deliveryMode = persistent ? DeliveryMode.PERSISTENT : DeliveryMode.NON_PERSISTENT;
         int ackMode = txEnabled ? Session.SESSION_TRANSACTED : Session.AUTO_ACKNOWLEDGE;
         boolean attachReplyMeta = ("BOTH".equals(currentRole) || "REQUESTER".equals(currentRole))
                 && replyQueueName != null && !replyQueueName.isBlank();
         long localSeq = 0;
         String threadPrefix = Long.toHexString(System.nanoTime()) + "-";
+        int consecutiveFailures = 0;
+        boolean targetExhausted = false;
 
-        try (Connection connection = pool.createConnection();
-             Session session = connection.createSession(txEnabled, ackMode)) {
-
-            Queue destination = session.createQueue(queueName);
-            Queue replyQueue = attachReplyMeta ? session.createQueue(replyQueueName) : null;
-
-            try (MessageProducer producer = session.createProducer(destination)) {
-                producer.setDeliveryMode(deliveryMode);
-                TextMessage message = session.createTextMessage(payload);
-                if (replyQueue != null) {
-                    message.setJMSReplyTo(replyQueue);
+        try {
+            while (isRunning.get() && !isPurging.get() && !targetExhausted) {
+                JmsPoolConnectionFactory pool = pooledConnectionFactory;
+                if (pool == null) {
+                    break;
                 }
 
-                while (isRunning.get() && !isPurging.get()) {
-                    if (!isTimeBased && targetMessageCount > 0) {
-                        if (claimedMessages.incrementAndGet() > targetMessageCount) {
-                            break;
+                try (Connection connection = pool.createConnection();
+                     Session session = connection.createSession(txEnabled, ackMode)) {
+
+                    Queue destination = session.createQueue(queueName);
+                    Queue replyQueue = attachReplyMeta ? session.createQueue(replyQueueName) : null;
+
+                    try (MessageProducer producer = session.createProducer(destination)) {
+                        producer.setDeliveryMode(deliveryMode);
+
+                        boolean useBytesMessage = compiledEnvelope != null
+                                && compiledEnvelope.jmsFormat() == JmsPayloadFormat.BYTES_MESSAGE;
+
+                        BytesMessage bytesMessage = useBytesMessage ? session.createBytesMessage() : null;
+                        TextMessage textMessage = useBytesMessage
+                                ? null
+                                : (compiledEnvelope == null
+                                        ? session.createTextMessage(staticPayload)
+                                        : session.createTextMessage());
+
+                        Message outboundMessage = (bytesMessage != null)
+                                ? bytesMessage
+                                : Objects.requireNonNull(textMessage);
+
+                        if (replyQueue != null) {
+                            outboundMessage.setJMSReplyTo(replyQueue);
+                        }
+
+                        while (isRunning.get() && !isPurging.get()) {
+                            if (!isTimeBased && targetMessageCount > 0) {
+                                if (claimedMessages.incrementAndGet() > targetMessageCount) {
+                                    targetExhausted = true;
+                                    break;
+                                }
+                            }
+
+                            RenderedEnvelope rendered = (compiledEnvelope != null)
+                                    ? compiledEnvelope.render(queueName)
+                                    : null;
+
+                            boolean hasCustomProps = (compiledHeaders != null)
+                                    || (rendered != null && !rendered.jmsProperties().isEmpty());
+                            if (hasCustomProps) {
+                                outboundMessage.clearProperties();
+                            }
+
+                            if (compiledHeaders != null) {
+                                compiledHeaders.applyTo(outboundMessage, queueName);
+                            }
+
+                            if (rendered != null) {
+                                if (bytesMessage != null) {
+                                    bytesMessage.clearBody();
+                                    bytesMessage.writeBytes(rendered.toUtf8Bytes());
+                                } else if (textMessage != null) {
+                                    textMessage.setText(rendered.xmlPayload());
+                                }
+                                for (JmsProperty prop : rendered.jmsProperties()) {
+                                    outboundMessage.setStringProperty(prop.name(), prop.value());
+                                }
+                            }
+
+                            if (attachReplyMeta) {
+                                outboundMessage.setJMSCorrelationID(threadPrefix + (++localSeq));
+                            }
+
+                            try {
+                                producer.send(outboundMessage);
+                                if (txEnabled) {
+                                    session.commit();
+                                }
+                                producedCount.incrementAndGet();
+                                consecutiveFailures = 0;
+                                if (inReconnectWindow.compareAndSet(true, false)) {
+                                    addUiLog("[OK] Failover / reconnect complete! Traffic resumed automatically.");
+                                }
+                            } catch (JMSException sendEx) {
+                                if (!isTimeBased && targetMessageCount > 0) {
+                                    claimedMessages.decrementAndGet();
+                                }
+                                if (txEnabled) {
+                                    try {
+                                        session.rollback();
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                                throw sendEx;
+                            }
                         }
                     }
-
-                    if (attachReplyMeta) {
-                        message.setJMSCorrelationID(threadPrefix + (++localSeq));
+                } catch (JMSSecurityException secEx) {
+                    if (isRunning.get()) {
+                        addUiLog("[ERR] Broker authentication/authorization failed (" + queueName + "): " + secEx.getMessage());
+                    }
+                    break;
+                } catch (Exception e) {
+                    if (!isRunning.get() || isPurging.get()) {
+                        break;
+                    }
+                    consecutiveFailures++;
+                    if (maxRecoveryAttempts >= 0 && consecutiveFailures > maxRecoveryAttempts) {
+                        addUiLog("[ERR] Producer aborted after " + (consecutiveFailures - 1)
+                                + " reconnect attempt(s) (" + queueName + "): " + conciseReason(e));
+                        break;
                     }
 
-                    try {
-                        producer.send(message);
-                        if (txEnabled) {
-                            session.commit();
-                        }
-                        producedCount.incrementAndGet();
-                    } catch (JMSException sendEx) {
-                        if (!isTimeBased && targetMessageCount > 0) {
-                            claimedMessages.decrementAndGet();
-                        }
-                        throw sendEx;
+                    logThrottledReconnectWarning(queueName, e);
+                    long backoffMs = Math.min(2_000L, 250L * (1L << Math.min(consecutiveFailures - 1, 3)));
+                    if (!sleepDuringReconnect(backoffMs)) {
+                        break;
                     }
                 }
-            }
-        } catch (Exception e) {
-            if (isRunning.get()) {
-                addUiLog("[ERR] Producer error (" + queueName + "): " + e.getMessage());
             }
         } finally {
             int remaining = activeProducers.decrementAndGet();
@@ -421,9 +606,44 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         }
     }
 
+    private void logThrottledReconnectWarning(String queueName, Exception e) {
+        boolean enteredWindow = inReconnectWindow.compareAndSet(false, true);
+        long now = System.currentTimeMillis();
+        long prev = lastReconnectLogMs.get();
+        if (enteredWindow || (now - prev >= RECONNECT_LOG_THROTTLE_MS && lastReconnectLogMs.compareAndSet(prev, now))) {
+            lastReconnectLogMs.set(now);
+            addUiLog("[WARN] Connection interrupted on " + queueName + " ("
+                    + conciseReason(e) + "). Waiting for failover/reconnect...");
+        }
+    }
+
+    private boolean sleepDuringReconnect(long totalMs) {
+        long remaining = totalMs;
+        while (remaining > 0 && isRunning.get() && !isPurging.get()) {
+            long slice = Math.min(100L, remaining);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            remaining -= slice;
+        }
+        return isRunning.get() && !isPurging.get();
+    }
+
+    private String conciseReason(Throwable t) {
+        String msg = t.getMessage();
+        if (msg == null || msg.isBlank()) {
+            return t.getClass().getSimpleName();
+        }
+        int newline = msg.indexOf('\n');
+        String singleLine = (newline > 0 ? msg.substring(0, newline) : msg).trim();
+        return singleLine.length() > 110 ? singleLine.substring(0, 107) + "..." : singleLine;
+    }
+
     @Override
     public void onMessage(Message message, Session session) throws JMSException {
-        consumedCount.incrementAndGet();
         if ("RESPONDER".equals(currentRole)) {
             Destination replyTo = message.getJMSReplyTo();
             if (replyTo != null) {
@@ -438,6 +658,10 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 }
             }
         }
+        consumedCount.incrementAndGet();
+        if (inReconnectWindow.compareAndSet(true, false)) {
+            addUiLog("[OK] Failover / reconnect complete! Consumer traffic resumed.");
+        }
     }
 
     public synchronized void stop() {
@@ -446,6 +670,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         }
         boolean wasRunning = isRunning.getAndSet(false);
         boolean wasPurging = isPurging.getAndSet(false);
+        inReconnectWindow.set(false);
         if (!wasRunning && !wasPurging) {
             isStopping.set(false);
             return;
@@ -520,37 +745,24 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             remaining = Math.max(0, targetDurationSec - elapsed);
         }
 
-        return Map.of(
-            "running", isRunning.get(),
-            "purging", isPurging.get(),
-            "stopping", isStopping.get(),
-            "produced", producedCount.get(),
-            "consumed", consumedCount.get(),
-            "producedRate", currentProducedRate,
-            "consumedRate", currentConsumedRate,
-            "timeRemaining", remaining,
-            "logs", new ArrayList<>(uiLogs)
-        );
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("running", isRunning.get());
+        stats.put("purging", isPurging.get());
+        stats.put("stopping", isStopping.get());
+        stats.put("reconnecting", isRunning.get() && inReconnectWindow.get());
+        stats.put("produced", producedCount.get());
+        stats.put("consumed", consumedCount.get());
+        stats.put("producedRate", currentProducedRate);
+        stats.put("consumedRate", currentConsumedRate);
+        stats.put("timeRemaining", remaining);
+        stats.put("logs", new ArrayList<>(uiLogs));
+        return stats;
     }
 
     @PreDestroy
     public void shutdownEngine() {
         stop();
         watchdogExecutor.shutdownNow();
-    }
-
-    private String buildAmqpUrl(String rawUrl) {
-        String converted = rawUrl
-            .replaceFirst("(?i)^tcp://", "amqp://")
-            .replaceFirst("(?i)^ssl://", "amqps://");
-        if (converted.toLowerCase(Locale.ROOT).contains("jms.closetimeout=")) {
-            return converted;
-        }
-        return converted + (converted.contains("?") ? "&" : "?") + "jms.closeTimeout=5000";
-    }
-
-    private String maskUrlSecrets(String url) {
-        return url.replaceAll("(?i)(password|passcode|secret)=([^&;]+)", "$1=***");
     }
 
     private int parseInt(String value, int defaultVal, int min, int max) {

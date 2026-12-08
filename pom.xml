@@ -13,9 +13,9 @@
 
     <groupId>nl.prospectumict</groupId>
     <artifactId>mq-benchmarker</artifactId>
-    <version>0.5.0</version>
+    <version>0.6.0</version>
     <name>MQ Benchmarker</name>
-    <description>Lightweight, multi-protocol benchmark tool for MQ Brokers</description>
+    <description>Self-contained, multi-protocol load and failover benchmark tool for enterprise message brokers</description>
     <url>https://github.com/prospectum-ict/mq-benchmarker</url>
 
     <organization>
@@ -68,6 +68,13 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+
+        <!-- Testing -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

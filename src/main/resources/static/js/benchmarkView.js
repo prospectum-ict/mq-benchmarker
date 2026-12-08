@@ -1,4 +1,12 @@
 import { apiGet, apiPost } from './api.js';
+import { initEnvelopeModal, isEnvelopeEnabledForRun, syncEnvelopeState } from './envelopeModal.js';
+import {
+    getRuntimeHeadersPayload,
+    initHeadersModal,
+    isHeadersEnabledForRun,
+    syncOrgHeadersFromSettings
+} from './headersModal.js';
+import { applyProfileUriTuning, getUriTuningConfig, initUriModal, refreshUriPreview } from './uriModal.js';
 
 let pollInterval = null;
 let profilesState = { authProfiles: [], brokerProfiles: [] };
@@ -6,6 +14,9 @@ let hasRunOnce = false;
 
 export function initBenchmarkView(openSettingsCallback) {
     bindEvents(openSettingsCallback);
+    initEnvelopeModal(getEnvelopePreviewContext);
+    initHeadersModal(getEnvelopePreviewContext);
+    initUriModal();
     toggleRole();
     toggleCondition();
     togglePayload();
@@ -15,8 +26,15 @@ export function initBenchmarkView(openSettingsCallback) {
 
 export function syncBenchmarkProfiles(settings) {
     profilesState = settings || { authProfiles: [], brokerProfiles: [] };
+    if (profilesState.xmlEnvelopeConfig) {
+        syncEnvelopeState(profilesState.xmlEnvelopeConfig);
+    }
+    if (profilesState.customHeadersConfig) {
+        syncOrgHeadersFromSettings(profilesState.customHeadersConfig);
+    }
 
     const targetSelect = document.getElementById('savedTargets');
+    let activeBrokerId = '';
     if (targetSelect) {
         const prevBroker = targetSelect.value;
         targetSelect.replaceChildren();
@@ -26,15 +44,16 @@ export function syncBenchmarkProfiles(settings) {
         customOpt.textContent = '-- Ad-hoc / Custom --';
         targetSelect.appendChild(customOpt);
 
-        profilesState.brokerProfiles.forEach(brk => {
+        (profilesState.brokerProfiles || []).forEach(brk => {
             const opt = document.createElement('option');
             opt.value = brk.id;
             opt.textContent = `${brk.name} (${brk.brokerUrl})`;
             targetSelect.appendChild(opt);
         });
 
-        if (profilesState.brokerProfiles.some(b => b.id === prevBroker)) {
+        if (prevBroker && (profilesState.brokerProfiles || []).some(b => b.id === prevBroker)) {
             targetSelect.value = prevBroker;
+            activeBrokerId = prevBroker;
         }
     }
 
@@ -48,18 +67,35 @@ export function syncBenchmarkProfiles(settings) {
         manualOpt.textContent = '-- Manual Credentials --';
         authSelect.appendChild(manualOpt);
 
-        profilesState.authProfiles.forEach(auth => {
+        (profilesState.authProfiles || []).forEach(auth => {
             const opt = document.createElement('option');
             opt.value = auth.id;
             opt.textContent = `${auth.name} (${auth.username})`;
             authSelect.appendChild(opt);
         });
 
-        if (profilesState.authProfiles.some(a => a.id === prevAuth)) {
+        if ((profilesState.authProfiles || []).some(a => a.id === prevAuth)) {
             authSelect.value = prevAuth;
         }
         toggleAuthFields();
     }
+
+    if (activeBrokerId) {
+        applyBrokerProfile(activeBrokerId);
+    }
+}
+
+function getEnvelopePreviewContext() {
+    const selectedPayload = document.getElementById('payloadSize')?.value || '4096';
+    const rawSize = selectedPayload === 'custom'
+        ? document.getElementById('customPayloadSize')?.value
+        : selectedPayload;
+    const rawPattern = (document.getElementById('queuePattern')?.value || 'benchmark.q.{n}').trim();
+    const destination = rawPattern.includes('{n}') ? rawPattern.replace('{n}', '1') : rawPattern;
+    return {
+        payloadSize: Number.parseInt(rawSize, 10) || 4096,
+        destination: destination || 'benchmark.q.1'
+    };
 }
 
 function bindEvents(openSettingsCallback) {
@@ -70,7 +106,12 @@ function bindEvents(openSettingsCallback) {
 
     on('savedTargets', 'change', e => applyBrokerProfile(e.target.value));
     on('authProfileSelect', 'change', toggleAuthFields);
-    on('brokerType', 'change', () => updateBrokerFields(false));
+    on('brokerType', 'change', () => {
+        updateBrokerFields(false);
+        refreshUriPreview();
+    });
+    on('brokerUrl', 'input', refreshUriPreview);
+    on('protocol', 'change', refreshUriPreview);
     on('role', 'change', toggleRole);
     on('stopCondition', 'change', toggleCondition);
     on('payloadSize', 'change', togglePayload);
@@ -84,8 +125,11 @@ function bindEvents(openSettingsCallback) {
 }
 
 function applyBrokerProfile(profileId) {
-    if (!profileId) return;
-    const brk = profilesState.brokerProfiles.find(b => b.id === profileId);
+    if (!profileId) {
+        applyProfileUriTuning(null);
+        return;
+    }
+    const brk = (profilesState.brokerProfiles || []).find(b => b.id === profileId);
     if (!brk) return;
 
     const brokerSelect = document.getElementById('brokerType');
@@ -94,6 +138,11 @@ function applyBrokerProfile(profileId) {
     brokerSelect.value = (matchingOption && !matchingOption.disabled) ? targetType : 'ARTEMIS';
 
     updateBrokerFields(true);
+    if (targetType === 'REDHAT_AMQ') {
+        const badge = document.getElementById('brokerBadge');
+        if (badge) badge.textContent = 'RED HAT AMQ';
+    }
+
     document.getElementById('brokerUrl').value = brk.brokerUrl || 'tcp://localhost:61616';
     document.getElementById('protocol').value = brk.protocol || 'CORE';
     if (brk.channel) document.getElementById('channel').value = brk.channel;
@@ -104,10 +153,12 @@ function applyBrokerProfile(profileId) {
 
     const authSelect = document.getElementById('authProfileSelect');
     if (authSelect) {
-        const exists = profilesState.authProfiles.some(a => a.id === brk.authProfileId);
+        const exists = (profilesState.authProfiles || []).some(a => a.id === brk.authProfileId);
         authSelect.value = exists ? brk.authProfileId : '';
         toggleAuthFields();
     }
+
+    applyProfileUriTuning(brk.uriTuning);
 }
 
 function toggleAuthFields() {
@@ -269,11 +320,17 @@ async function startBenchmark() {
         payloadSize: finalPayloadSize,
         txEnabled: document.getElementById('txEnabled').value,
         persistent: document.getElementById('persistent').value,
-        purgeQueues: document.getElementById('purgeQueues').value
+        purgeQueues: document.getElementById('purgeQueues').value,
+        xmlEnvelopeEnabled: String(isEnvelopeEnabledForRun()),
+        customHeadersEnabled: String(isHeadersEnabledForRun()),
+        ...getUriTuningConfig()
     };
 
     try {
-        const res = await apiPost('/api/benchmark/start', { config });
+        const res = await apiPost('/api/benchmark/start', {
+            config,
+            ...getRuntimeHeadersPayload()
+        });
         if (!res) return;
         if (res.ok) {
             hasRunOnce = true;
@@ -316,6 +373,10 @@ async function fetchStats(isInitialCheck) {
         } else if (data.purging) {
             statusEl.textContent = 'PURGING';
             statusEl.style.color = '#38bdf8';
+            hasRunOnce = true;
+        } else if (data.reconnecting) {
+            statusEl.textContent = 'RECONNECTING';
+            statusEl.style.color = '#f59e0b';
             hasRunOnce = true;
         } else if (data.running) {
             statusEl.textContent = 'RUNNING';

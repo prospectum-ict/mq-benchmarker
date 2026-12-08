@@ -1,10 +1,26 @@
 import { apiGet, apiPost, apiDelete } from './api.js';
+import {
+    initSettingsHeadersControls,
+    syncOrgHeadersFromSettings
+} from './headersModal.js';
+import {
+    getSettingsUriTuningPayload,
+    initSettingsUriControls,
+    setSettingsUriTuningFields
+} from './uriModal.js';
 
-let currentSettings = { authProfiles: [], brokerProfiles: [] };
+let currentSettings = {
+    authProfiles: [],
+    brokerProfiles: [],
+    xmlEnvelopeConfig: null,
+    customHeadersConfig: null
+};
 let onSettingsUpdated = null;
 
 export async function initSettingsView(onUpdateCallback) {
     onSettingsUpdated = onUpdateCallback;
+    initSettingsUriControls();
+    initSettingsHeadersControls();
     bindFormEvents();
     await refreshSettings();
 }
@@ -31,11 +47,16 @@ export async function refreshSettings() {
 function applySettingsState(data) {
     currentSettings = {
         authProfiles: Array.isArray(data.authProfiles) ? data.authProfiles : [],
-        brokerProfiles: Array.isArray(data.brokerProfiles) ? data.brokerProfiles : []
+        brokerProfiles: Array.isArray(data.brokerProfiles) ? data.brokerProfiles : [],
+        xmlEnvelopeConfig: data.xmlEnvelopeConfig || currentSettings.xmlEnvelopeConfig || null,
+        customHeadersConfig: data.customHeadersConfig || currentSettings.customHeadersConfig || null
     };
     renderAuthList();
     renderAuthSelectInBrokerForm();
     renderBrokerList();
+    if (currentSettings.customHeadersConfig) {
+        syncOrgHeadersFromSettings(currentSettings.customHeadersConfig);
+    }
     if (typeof onSettingsUpdated === 'function') {
         onSettingsUpdated(currentSettings);
     }
@@ -141,10 +162,11 @@ function renderBrokerList() {
 
         const linkedAuth = currentSettings.authProfiles.find(a => a.id === brk.authProfileId);
         const authLabel = linkedAuth ? `Auth: ${linkedAuth.name}` : 'Manual auth';
+        const tuningSummary = describeUriTuning(brk.uriTuning);
 
         const sub = document.createElement('div');
         sub.className = 'profile-sub';
-        sub.textContent = `${brk.brokerUrl} • ${authLabel} • Queue: ${brk.queuePattern}`;
+        sub.textContent = `${brk.brokerUrl} • ${authLabel} • Queue: ${brk.queuePattern}${tuningSummary}`;
 
         meta.append(title, sub);
 
@@ -158,6 +180,42 @@ function renderBrokerList() {
         item.append(meta, actions);
         container.appendChild(item);
     });
+}
+
+function describeUriTuning(t) {
+    if (!t || typeof t !== 'object') return '';
+    const isOff = String(t.enabled).toLowerCase() === 'false';
+    const ha = String(t.haEnabled).toLowerCase() === 'true';
+    const extraNodes = (t.additionalNodes || '')
+        .split(/[,\r\n]+/)
+        .map(s => s.trim())
+        .filter(Boolean).length;
+
+    const tunedKeys = [
+        'initialConnectAttempts', 'reconnectAttempts', 'retryIntervalMs',
+        'retryIntervalMultiplier', 'maxRetryIntervalMs', 'clientFailureCheckPeriodMs',
+        'connectionTtlMs', 'confirmationWindowSize', 'consumerWindowSize',
+        'producerWindowSize', 'amqpPrefetch', 'tcpNoDelay', 'verifyHost', 'customParams'
+    ];
+    const hasTuning = tunedKeys.some(k => t[k] !== undefined && String(t[k]).trim() !== '')
+        || (t.sendMode && t.sendMode !== 'DEFAULT')
+        || String(t.asyncAcks) === 'true'
+        || String(t.topologyDiscovery) === 'false'
+        || String(t.randomizeNodes) === 'true';
+
+    const tags = [];
+    if (ha) {
+        tags.push(extraNodes > 0 ? `HA (+${extraNodes} backup)` : 'HA');
+    } else if (extraNodes > 0) {
+        tags.push(`+${extraNodes} node(s)`);
+    }
+    if (hasTuning) {
+        tags.push('URI options');
+    }
+    if (tags.length === 0) {
+        return '';
+    }
+    return isOff ? ` • ${tags.join(', ')} (off)` : ` • ${tags.join(', ')}`;
 }
 
 function createTextButton(label, danger, onClick) {
@@ -281,6 +339,7 @@ function loadBrokerIntoForm(brk) {
     document.getElementById('cfgQueuePattern').value = brk.queuePattern || 'benchmark.q.{n}';
     document.getElementById('cfgReplyPattern').value = brk.replyQueuePattern || 'benchmark.q.{n}.REPLY';
     document.getElementById('cfgDefaultQueues').value = brk.defaultQueues || 2;
+    setSettingsUriTuningFields(brk.uriTuning);
     document.getElementById('brokerFormTitle').textContent = 'Edit Broker Profile';
     document.getElementById('cfgBrokerName').focus();
 }
@@ -294,6 +353,7 @@ function resetBrokerForm() {
     document.getElementById('cfgQueuePattern').value = 'benchmark.q.{n}';
     document.getElementById('cfgReplyPattern').value = 'benchmark.q.{n}.REPLY';
     document.getElementById('cfgDefaultQueues').value = 2;
+    setSettingsUriTuningFields(null);
     document.getElementById('brokerFormTitle').textContent = 'New Broker Profile';
 }
 
@@ -309,7 +369,8 @@ async function saveBrokerForm(e) {
         authProfileId: document.getElementById('cfgAuthProfile').value,
         queuePattern: document.getElementById('cfgQueuePattern').value.trim(),
         replyQueuePattern: document.getElementById('cfgReplyPattern').value.trim(),
-        defaultQueues: Number(document.getElementById('cfgDefaultQueues').value) || 2
+        defaultQueues: Number(document.getElementById('cfgDefaultQueues').value) || 2,
+        uriTuning: getSettingsUriTuningPayload()
     };
 
     try {
