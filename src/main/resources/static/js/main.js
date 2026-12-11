@@ -1,13 +1,31 @@
 import { apiGet, apiLogout } from './api.js';
 import { initBenchmarkView, syncBenchmarkProfiles } from './benchmarkView.js';
-import { initSettingsView } from './settingsView.js';
+import { initResultsView, openSavedRunById, refreshRunsHistory } from './resultsView.js';
+import { initSettingsView, prefillTestSetFromDraft } from './settingsView.js';
 
 function switchTab(tab) {
+    const isBenchmark = tab === 'benchmark';
+    const isResults = tab === 'results';
     const isSettings = tab === 'settings';
-    document.getElementById('viewBenchmark').hidden = isSettings;
+
+    document.getElementById('viewBenchmark').hidden = !isBenchmark;
+    document.getElementById('viewResults').hidden = !isResults;
     document.getElementById('viewSettings').hidden = !isSettings;
-    document.getElementById('tabBtnBenchmark')?.classList.toggle('active', !isSettings);
+
+    document.getElementById('tabBtnBenchmark')?.classList.toggle('active', isBenchmark);
+    document.getElementById('tabBtnResults')?.classList.toggle('active', isResults);
     document.getElementById('tabBtnSettings')?.classList.toggle('active', isSettings);
+
+    if (isResults) {
+        refreshRunsHistory();
+    }
+}
+
+async function openReportFromBenchmark(runId) {
+    switchTab('results');
+    if (runId) {
+        await openSavedRunById(runId);
+    }
 }
 
 async function bootstrap() {
@@ -20,10 +38,19 @@ async function bootstrap() {
     }
 
     document.getElementById('tabBtnBenchmark')?.addEventListener('click', () => switchTab('benchmark'));
+    document.getElementById('tabBtnResults')?.addEventListener('click', () => switchTab('results'));
     document.getElementById('tabBtnSettings')?.addEventListener('click', () => switchTab('settings'));
 
     await loadSessionInfo(logoutForm);
-    initBenchmarkView(() => switchTab('settings'));
+    initResultsView();
+    initBenchmarkView({
+        onOpenSettings: () => switchTab('settings'),
+        onSaveAsTestSet: (draft) => {
+            switchTab('settings');
+            prefillTestSetFromDraft(draft);
+        },
+        onOpenReport: (runId) => openReportFromBenchmark(runId)
+    });
     await initSettingsView(syncBenchmarkProfiles);
 }
 
