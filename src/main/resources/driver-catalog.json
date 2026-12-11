@@ -1,0 +1,135 @@
+{
+  "catalogVersion": 1,
+  "drivers": [
+    {
+      "id": "jms-artemis-core",
+      "displayName": "Apache Artemis / Red Hat AMQ (CORE)",
+      "brokerTypes": ["ARTEMIS", "REDHAT_AMQ"],
+      "protocol": "CORE",
+      "license": "Apache-2.0",
+      "builtIn": true,
+      "defaultEnabled": true,
+      "installMode": "BUILT_IN",
+      "adapterType": "JMS_VENDOR",
+      "adapterClassName": "nl.prospectumict.mqbenchmarker.driver.jms.ArtemisCoreVendorAdapter",
+      "pluginPackagePrefix": null,
+      "artifacts": []
+    },
+    {
+      "id": "jms-qpid-amqp10",
+      "displayName": "AMQP 1.0 (Apache Qpid JMS)",
+      "brokerTypes": ["ARTEMIS", "REDHAT_AMQ", "AMQP_GENERIC", "SOLACE"],
+      "protocol": "AMQP",
+      "license": "Apache-2.0",
+      "builtIn": true,
+      "defaultEnabled": true,
+      "installMode": "BUILT_IN",
+      "adapterType": "JMS_VENDOR",
+      "adapterClassName": "nl.prospectumict.mqbenchmarker.driver.jms.QpidAmqpVendorAdapter",
+      "pluginPackagePrefix": null,
+      "artifacts": []
+    },
+    {
+      "id": "activemq-openwire",
+      "displayName": "Apache ActiveMQ Classic 6.x (OpenWire)",
+      "brokerTypes": ["ACTIVEMQ_CLASSIC"],
+      "protocol": "OPENWIRE",
+      "license": "Apache-2.0",
+      "builtIn": false,
+      "defaultEnabled": false,
+      "installMode": "MAVEN_OR_UPLOAD",
+      "adapterType": "JMS_VENDOR",
+      "adapterClassName": "nl.prospectumict.mqbenchmarker.driver.plugins.openwire.OpenWireVendorAdapter",
+      "pluginPackagePrefix": "nl.prospectumict.mqbenchmarker.driver.plugins.openwire.",
+      "artifacts": [
+        {
+          "groupId": "org.apache.activemq",
+          "artifactId": "activemq-client",
+          "version": "6.2.9",
+          "fileName": "activemq-client-6.2.9.jar",
+          "sha256": "<VUL_EXACTE_64_HEX_SHA256_VAN_MAVEN_CENTRAL_IN>"
+        },
+        {
+          "groupId": "org.fusesource.hawtbuf",
+          "artifactId": "hawtbuf",
+          "version": "1.11",
+          "fileName": "hawtbuf-1.11.jar",
+          "sha256": "<VUL_EXACTE_64_HEX_SHA256_VAN_MAVEN_CENTRAL_IN>"
+        }
+      ]
+    },
+    {
+      "id": "ibmmq-jakarta",
+      "displayName": "IBM MQ 9.4 (Jakarta JMS / MQI)",
+      "brokerTypes": ["IBM_MQ"],
+      "protocol": "IBMMQ",
+      "license": "IBM International License Agreement for Non-Warranted Programs",
+      "builtIn": false,
+      "defaultEnabled": false,
+      "installMode": "MAVEN_OR_UPLOAD",
+      "adapterType": "JMS_VENDOR",
+      "adapterClassName": "nl.prospectumict.mqbenchmarker.driver.plugins.ibmmq.IbmMqVendorAdapter",
+      "pluginPackagePrefix": "nl.prospectumict.mqbenchmarker.driver.plugins.ibmmq.",
+      "artifacts": [
+        {
+          "groupId": "com.ibm.mq",
+          "artifactId": "com.ibm.mq.jakarta.client",
+          "version": "9.4.5.1",
+          "fileName": "com.ibm.mq.jakarta.client-9.4.5.1.jar",
+          "sha256": "<VUL_EXACTE_64_HEX_SHA256_VAN_MAVEN_CENTRAL_IN>"
+        },
+        {
+          "groupId": "org.json",
+          "artifactId": "json",
+          "version": "20260814",
+          "fileName": "json-20260814.jar",
+          "sha256": "<VUL_EXACTE_64_HEX_SHA256_VAN_MAVEN_CENTRAL_IN>"
+        }
+      ]
+    },
+    {
+      "id": "rabbitmq-amqp091",
+      "displayName": "RabbitMQ (AMQP 0-9-1 Native)",
+      "brokerTypes": ["RABBITMQ"],
+      "protocol": "AMQP_0_9_1",
+      "license": "Apache-2.0 / MPL-2.0",
+      "builtIn": false,
+      "defaultEnabled": false,
+      "installMode": "MAVEN_OR_UPLOAD",
+      "adapterType": "NATIVE_DRIVER",
+      "adapterClassName": "nl.prospectumict.mqbenchmarker.driver.plugins.rabbitmq.RabbitMqBenchmarkDriver",
+      "pluginPackagePrefix": "nl.prospectumict.mqbenchmarker.driver.plugins.rabbitmq.",
+      "artifacts": [
+        {
+          "groupId": "com.rabbitmq",
+          "artifactId": "amqp-client",
+          "version": "5.36.0",
+          "fileName": "amqp-client-5.36.0.jar",
+          "sha256": "<VUL_EXACTE_64_HEX_SHA256_VAN_MAVEN_CENTRAL_IN>"
+        }
+      ]
+    },
+    {
+      "id": "tibco-ems",
+      "displayName": "TIBCO Enterprise Message Service (Jakarta JMS)",
+      "brokerTypes": ["TIBCO_EMS"],
+      "protocol": "EMS",
+      "license": "Customer Licensed Binary (Manual Upload)",
+      "builtIn": false,
+      "defaultEnabled": false,
+      "installMode": "UPLOAD_ONLY",
+      "adapterType": "JMS_VENDOR",
+      "adapterClassName": "nl.prospectumict.mqbenchmarker.driver.plugins.tibco.TibcoEmsVendorAdapter",
+      "pluginPackagePrefix": "nl.prospectumict.mqbenchmarker.driver.plugins.tibco.",
+      "artifacts": [
+        {
+          "groupId": "com.tibco",
+          "artifactId": "tibjms-jakarta",
+          "version": "custom",
+          "fileName": "tibjms.jar",
+          "sha256": null
+        }
+      ]
+    }
+  ]
+}

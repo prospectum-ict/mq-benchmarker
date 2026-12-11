@@ -5,20 +5,39 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "07:00"
+      timezone: "Europe/Amsterdam"
     open-pull-requests-limit: 5
+    groups:
+      maven-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "07:00"
+      timezone: "Europe/Amsterdam"
     open-pull-requests-limit: 3
     ignore:
-      - dependency-name: "maven"
+      # Keep Stage 1 pinned to the Java 25 LTS track to match gcr.io/distroless/java25-debian13
+      - dependency-name: "eclipse-temurin"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "07:00"
+      timezone: "Europe/Amsterdam"
     open-pull-requests-limit: 3
+    groups:
+      actions-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"

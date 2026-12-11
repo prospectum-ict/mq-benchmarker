@@ -1,18 +1,47 @@
+# Runtime data, reports, audit logs & build output
 data/
-
 target/
 !.mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
 
+# Hardening verification, local logs & security scan artifacts
+.verify-tmp-*
+*.log
+*.log.gz
+hs_err_pid*
+replay_pid*
+trivy-*.sarif
+trivy-*.txt
+*-sbom.cdx.json
+
+# Local secrets, environment files & TLS keystores/truststores
+.env
+.env.*
+!.env.example
+.master.key
+.master.salt
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+!src/test/resources/**
+
 ### IntelliJ IDEA ###
-.idea
+.idea/
 *.iws
 *.iml
 *.ipr
 
-### VS Code ###
+### VS Code & Eclipse JDT (Java extension) ###
 .vscode/
+.classpath
+.project
+.settings/
+.factorypath
 
-### Mac ###
+### OS Metadata (Windows / macOS) ###
 .DS_Store
+Thumbs.db
+Desktop.ini
