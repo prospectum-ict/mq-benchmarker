@@ -37,12 +37,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 
 @Service
 public class ConfigStorageService {
 
     private static final Logger log = LoggerFactory.getLogger(ConfigStorageService.class);
+
+    private static final Set<String> VALID_TEST_SET_ROLES = Set.of(
+            "KEEP", "BOTH", "SENDER", "RECEIVER", "REQUESTER", "RESPONDER"
+    );
 
     private static final List<String> URI_TUNING_KEYS = List.of(
             "enabled",
@@ -109,6 +115,7 @@ public class ConfigStorageService {
         ConfigEntry result = new ConfigEntry();
         result.put("authProfiles", publicAuth);
         result.put("brokerProfiles", publicBrokers);
+        result.put("testSets", getOrSeedTestSets(stored));
         result.put("xmlEnvelopeConfig", toEnvelopeEntry(parseXmlEnvelopeConfig(stored.get("xmlEnvelopeConfig"))));
         result.put("customHeadersConfig", toHeadersEntry(parseCustomHeadersConfig(stored.get("customHeadersConfig"))));
         return result;
@@ -361,6 +368,65 @@ public class ConfigStorageService {
         persistAtomically(stored);
     }
 
+    public synchronized Map<String, Object> saveTestSet(Map<String, Object> input) {
+        String name = str(input.get("name")).trim();
+        if (name.isEmpty()) {
+            throw new IllegalArgumentException("Test Set name is required.");
+        }
+
+        ConfigEntry stored = loadOrInitInternal();
+        List<ConfigEntry> testSets = getOrSeedTestSets(stored);
+
+        String id = str(input.get("id")).trim();
+        if (id.isEmpty()) {
+            id = "ts-" + UUID.randomUUID().toString().substring(0, 8);
+        }
+
+        String rawMode = strOrDefault(input.get("mode"), "sweep").toLowerCase(Locale.ROOT);
+        String mode = ("time".equals(rawMode) || "messages".equals(rawMode)) ? rawMode : "sweep";
+
+        int defaultDuration = "sweep".equals(mode) ? 20 : 60;
+        int minDuration = "sweep".equals(mode) ? 5 : 1;
+
+        String rawRole = strOrDefault(input.get("role"), "KEEP").toUpperCase(Locale.ROOT);
+        String role = VALID_TEST_SET_ROLES.contains(rawRole) ? rawRole : "KEEP";
+
+        boolean persistent = input.get("persistent") == null
+                || !"false".equalsIgnoreCase(str(input.get("persistent")).trim());
+        boolean txEnabled = "true".equalsIgnoreCase(str(input.get("txEnabled")).trim());
+        boolean purgeQueues = "true".equalsIgnoreCase(str(input.get("purgeQueues")).trim());
+
+        ConfigEntry updated = new ConfigEntry();
+        updated.put("id", id);
+        updated.put("name", name);
+        updated.put("mode", mode);
+        updated.put("sweepSteps", normalizeSweepSteps(strOrDefault(input.get("sweepSteps"), "1, 2, 4, 8, 16")));
+        updated.put("warmupSec", parseBoundedInt(input.get("warmupSec"), 5, 0, 120));
+        updated.put("durationSec", parseBoundedInt(input.get("durationSec"), defaultDuration, minDuration, 86_400));
+        updated.put("totalMessages", parsePositiveLong(input.get("totalMessages"), 500_000L));
+        updated.put("payloadSize", parseBoundedInt(input.get("payloadSize"), 4096, 1, 10_485_760));
+        updated.put("role", role);
+        updated.put("persistent", persistent);
+        updated.put("txEnabled", txEnabled);
+        updated.put("purgeQueues", purgeQueues);
+
+        upsertById(testSets, id, updated);
+        stored.put("schemaVersion", 3);
+        stored.put("testSets", testSets);
+        persistAtomically(stored);
+        return getPublicSettings();
+    }
+
+    public synchronized Map<String, Object> deleteTestSet(String id) {
+        ConfigEntry stored = loadOrInitInternal();
+        List<ConfigEntry> testSets = getOrSeedTestSets(stored);
+        testSets.removeIf(ts -> id.equals(str(ts.get("id"))));
+        stored.put("schemaVersion", 3);
+        stored.put("testSets", testSets);
+        persistAtomically(stored);
+        return getPublicSettings();
+    }
+
     public synchronized void resolveRuntimeConfig(Map<String, String> runtimeConfig) {
         if (runtimeConfig == null) {
             return;
@@ -379,6 +445,8 @@ public class ConfigStorageService {
                 : null;
 
         if (broker != null) {
+            runtimeConfig.putIfAbsent("brokerProfileName", str(broker.get("name")));
+            runtimeConfig.putIfAbsent("brokerType", strOrDefault(broker.get("brokerType"), "ARTEMIS"));
             if (authProfileId == null || authProfileId.isBlank()) {
                 authProfileId = str(broker.get("authProfileId"));
             }
@@ -410,6 +478,74 @@ public class ConfigStorageService {
                 }
             }
         }
+    }
+
+    private List<ConfigEntry> getOrSeedTestSets(ConfigEntry stored) {
+        if (stored.containsKey("testSets")) {
+            return toEntryList(stored.get("testSets"));
+        }
+        List<ConfigEntry> seeded = buildDefaultTestSets();
+        stored.put("testSets", seeded);
+        persistAtomically(stored);
+        return seeded;
+    }
+
+    private List<ConfigEntry> buildDefaultTestSets() {
+        ConfigEntry basis = new ConfigEntry();
+        basis.put("id", "ts-basis-16");
+        basis.put("name", "Basis Sweep 1..16 (4 KB)");
+        basis.put("mode", "sweep");
+        basis.put("sweepSteps", "1, 2, 4, 8, 16");
+        basis.put("warmupSec", 5);
+        basis.put("durationSec", 20);
+        basis.put("totalMessages", 500_000L);
+        basis.put("payloadSize", 4096);
+        basis.put("role", "KEEP");
+        basis.put("persistent", true);
+        basis.put("txEnabled", false);
+        basis.put("purgeQueues", false);
+
+        ConfigEntry saturation = new ConfigEntry();
+        saturation.put("id", "ts-saturation-128");
+        saturation.put("name", "Saturation Sweep 1..128 (4 KB)");
+        saturation.put("mode", "sweep");
+        saturation.put("sweepSteps", "1, 2, 4, 8, 16, 32, 64, 128");
+        saturation.put("warmupSec", 5);
+        saturation.put("durationSec", 20);
+        saturation.put("totalMessages", 500_000L);
+        saturation.put("payloadSize", 4096);
+        saturation.put("role", "KEEP");
+        saturation.put("persistent", true);
+        saturation.put("txEnabled", false);
+        saturation.put("purgeQueues", false);
+
+        return new ArrayList<>(List.of(basis, saturation));
+    }
+
+    private String normalizeSweepSteps(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "1, 2, 4, 8, 16";
+        }
+        TreeSet<Integer> sortedUnique = new TreeSet<>();
+        for (String token : raw.split("[,;\\s]+")) {
+            if (token.isBlank()) {
+                continue;
+            }
+            try {
+                int val = Integer.parseInt(token.trim());
+                if (val >= 1 && val <= 1000) {
+                    sortedUnique.add(val);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+            if (sortedUnique.size() >= 15) {
+                break;
+            }
+        }
+        if (sortedUnique.isEmpty()) {
+            return "1, 2, 4, 8, 16";
+        }
+        return String.join(", ", sortedUnique.stream().map(String::valueOf).toList());
     }
 
     private ConfigEntry loadOrInitInternal() {
@@ -474,6 +610,7 @@ public class ConfigStorageService {
         v3.put("schemaVersion", 3);
         v3.put("authProfiles", authProfiles);
         v3.put("brokerProfiles", brokerProfiles);
+        v3.put("testSets", buildDefaultTestSets());
         v3.put("xmlEnvelopeConfig", toEnvelopeEntry(parseXmlEnvelopeConfig(null)));
         v3.put("customHeadersConfig", toHeadersEntry(CustomHeadersConfig.disabled()));
         return v3;
@@ -518,6 +655,7 @@ public class ConfigStorageService {
         defaults.put("schemaVersion", 3);
         defaults.put("authProfiles", new ArrayList<>(List.of(auth)));
         defaults.put("brokerProfiles", new ArrayList<>(List.of(coreBroker, amqpBroker)));
+        defaults.put("testSets", buildDefaultTestSets());
         defaults.put("xmlEnvelopeConfig", toEnvelopeEntry(parseXmlEnvelopeConfig(null)));
         defaults.put("customHeadersConfig", toHeadersEntry(CustomHeadersConfig.disabled()));
         return defaults;
@@ -608,6 +746,28 @@ public class ConfigStorageService {
         try {
             int parsed = Integer.parseInt(str(val).trim());
             return parsed > 0 ? parsed : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private int parseBoundedInt(Object val, int fallback, int min, int max) {
+        String raw = str(val).trim();
+        if (raw.isEmpty()) {
+            return fallback;
+        }
+        try {
+            int parsed = Integer.parseInt(raw);
+            return Math.max(min, Math.min(max, parsed));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private long parsePositiveLong(Object val, long fallback) {
+        try {
+            long parsed = Long.parseLong(str(val).trim());
+            return parsed > 0L ? parsed : fallback;
         } catch (NumberFormatException e) {
             return fallback;
         }

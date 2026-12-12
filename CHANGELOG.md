@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-11
+
+### Added
+- **Stepped Benchmarks & Automated Saturation Detection:**
+  - Multi-step concurrency ramp mode (`SweepOrchestrator` / `SweepPlan`, e.g., `1, 5, 10, 20, 50, 100, 250, 500` concurrent workers) with configurable per-step warmup and measurement windows across single or sharded multi-queue topologies (`1..500` queues).
+  - Automated broker saturation knee detection computing **Peak Throughput (`msg/s`)**, **Optimal Concurrency (`P / C`)**, **Latency @ Optimal (`p95`)**, and **Resilience & Client CPU Headroom**.
+- **Latency Percentiles, Analytics Views & Side-by-Side Run Comparison:**
+  - High-precision microsecond latency tracking (`p50`, `p95`, `p99`, `p99.9`), 1-second telemetry ticks, reconnect counters, and client JVM CPU monitoring (`RunTelemetryCollector`).
+  - Interactive **Scaling & Saturation** and **1s Timeline & Failover** overlay charts (`Throughput`, `Latency`, `Overlay`, and `p50`/`p95`/`p99` toggles) with persistent run report storage and side-by-side broker/protocol run comparison.
+  - One-click report exports to **PNG**, **CSV**, and **JSON**.
+- **Reusable Test Sets (`test-sets.json`):**
+  - Dedicated **Test Sets** manager in *Settings* supporting Stepped, Time-based, and Message-count benchmark profiles with cloning, **Load Default Stepped (1..500)** preset, and JSON import/export (`/api/test-sets/import`, `/api/test-sets/export`).
+- **SIEM-Ready Structured Security Audit Trail (`SecurityAuditLogger`):**
+  - Emits RFC 8259 single-line JSON (NDJSON) events simultaneously to `stdout` and a size/time-rotated `/data/audit.log` (`10 MB` segments, 90-day history, `250 MB` total cap).
+  - Tracks Spring Security `UI_LOGIN` successes and failures, startup credential posture warnings, `BENCHMARK_START` / `BENCHMARK_STOP` lifecycle actions, and `AUTH_PROFILE_*` / `BROKER_PROFILE_*` mutations without logging plaintext secrets.
+- **Zero-Config Transport & SSRF Guard (`BrokerHostGuard`):**
+  - Structural parser validating single and composite HA/failover broker URIs on both benchmark start and Broker Profile persistence.
+  - Strictly enforces broker transport schemes (`tcp`, `ssl`, `amqp`, `amqps`) and blocks non-broker transports (`vm://`, `jgroups://`, `http://`), embedded `@` userinfo, URI smuggling, wildcard addresses (`0.0.0.0` / `::`), and cloud metadata / link-local endpoints (`169.254.0.0/16`, `100.100.100.200`, `fd00:ec2::254`, including decimal, hex, and IPv6-mapped representations).
+- **Embedded CycloneDX Software Bill of Materials (SBOM):**
+  - Integrated `cyclonedx-maven-plugin` to generate an aggregate CycloneDX SBOM inside every application JAR (`META-INF/sbom/application.cdx.json`) and container image (`/app/sbom.cdx.json`) for DORA / EU CRA supply-chain compliance.
+- **Security Documentation & Automated Container Verification:**
+  - Added `SECURITY.md` covering NIS2/DORA/CRA controls, read-only container deployment, and Kubernetes DTAP egress `NetworkPolicy` isolation.
+  - Added `verify-hardening.sh` end-to-end verification script testing Distroless shell absence, non-root execution, `ReadonlyRootfs`, SBOM presence, HTTP security headers, CSRF rotation, SSRF blocking, and `/data/audit.log` NDJSON integrity.
+
+### Changed
+- **Deterministic Multi-Connection Concurrency Engine:**
+  - Replaced LIFO idle connection-pool collapse with dedicated `ProducerConnectionSlot` physical TCP connection striping, parallel pre-step TCP handshake establishment, and balanced 1-to-1 per-queue `DefaultMessageListenerContainer` consumer scaling.
+  - Ordered graceful shutdown sequence stopping producer workers before draining consumer containers to prevent flow-control stalls.
+- **Zero-CVE Build Stage & Container Memory Tuning:**
+  - Migrated Docker build stage to `eclipse-temurin:25-jdk-noble` with script-only Apache Maven Wrapper (`./mvnw`, Maven `3.10.2`).
+  - Tuned container JVM defaults (`-XX:MaxRAMPercentage=65.0 -Xss512k -XX:+ExitOnOutOfMemoryError -Djava.io.tmpdir=/tmp`) to reserve sufficient native off-heap memory for 1,000 concurrent platform threads (`500 P / 500 C`) and read-only root filesystems.
+
+### Security
+- **Immutable Container Binaries & Read-Only RootFS Support:** Locked `/app/app.jar` and `/app/sbom.cdx.json` ownership to `0:0` (`chmod 0444`) while keeping `/data` (`chmod 0750`) owned by `65532:65532`, enabling strict `--read-only` / `readOnlyRootFilesystem: true` execution with `--cap-drop=ALL` and `no-new-privileges`.
+- **Extended Browser & Session Hardening:** Added `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `blob:` CSP image export support, 30-minute session timeout, configurable `COOKIE_SECURE`, and configurable `FORWARDED_HEADERS_STRATEGY`.
+- **Zero Error & Metadata Leakage:** Disabled stacktrace, message, exception, and binding-error exposure (`spring.web.error.*`), suppressed Actuator health component internals (`show-details=never`), and tightened multipart/form upload limits to `2 MB`.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added
@@ -32,8 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streamlined modal layouts with progressive disclosure (hiding inactive optional XSD fields by default and collapsing loaded XSD schemas into a compact summary bar).
 
 ### Security
-- Hardened XSD schema parsing against XXE (`disallow-doctype-decl`, disabled external general/parameter entities, and `FEATURE_SECURE_PROCESSING`).
-- Automatic masking of sensitive URI query parameters (`password`, `passcode`, `secret`,
+- Hardened XSD schema parsing against XXE (`disallow-doctype-decl`, disabled external general/parameter entities, `ACCESS_EXTERNAL_DTD=""`, `ACCESS_EXTERNAL_SCHEMA=""`, and `FEATURE_SECURE_PROCESSING`).
+- Automatic masking of sensitive URI query parameters (`password`, `passcode`, `secret`, `token`, `key`, `trustStorePassword`, `keyStorePassword`) across logs, UI previews, and persisted reports.
 
 ## [0.5.0] - 2026-12-03
 
@@ -62,7 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Enforced `SameSite=Strict` and `HttpOnly` attributes on web UI session cookies to mitigate cross-site request forgery risks in browser sessions.
-- Replaced regular expression trailing-slash removal in `WorkerClientService` with linea
+- Replaced regular expression trailing-slash removal in `WorkerClientService` with linear-time string trimming to prevent ReDoS risks.
 
 ## [0.4.0] - 2026-12-02
 
@@ -103,7 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.1] - 2026-09
 
 ### Fixed
-- Updated dependencies and base image layers to resolve security vulnerabilities. First public release
+- Updated dependencies and base image layers to resolve security vulnerabilities. First public release.
 
 ## [0.2.2] - 2026-04
 

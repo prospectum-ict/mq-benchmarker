@@ -13,9 +13,9 @@
 
     <groupId>nl.prospectumict</groupId>
     <artifactId>mq-benchmarker</artifactId>
-    <version>0.6.0</version>
+    <version>0.7.0</version>
     <name>MQ Benchmarker</name>
-    <description>Self-contained, multi-protocol load and failover benchmark tool for enterprise message brokers</description>
+    <description>Multi-protocol MQ capacity and HA/failover benchmarker with Stepped Benchmarks, run comparison, XSD XML envelopes, dynamic JMS headers, and a hardened rootless Distroless Web UI.</description>
     <url>https://github.com/prospectum-ict/mq-benchmarker</url>
 
     <organization>
@@ -31,20 +31,28 @@
         </license>
     </licenses>
 
+    <scm>
+        <connection>scm:git:https://github.com/prospectum-ict/mq-benchmarker.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/prospectum-ict/mq-benchmarker.git</developerConnection>
+        <url>https://github.com/prospectum-ict/mq-benchmarker</url>
+    </scm>
+
     <properties>
         <java.version>25</java.version>
         <qpid-jms.version>2.11.0</qpid-jms.version>
+        <project.build.outputTimestamp>2026-12-11T00:00:00Z</project.build.outputTimestamp>
     </properties>
 
     <dependencies>
-        <!-- Messaging: Spring JMS, Artemis CORE, AMQP 1.0 & Connection Pooling -->
+        <!-- Messaging: Spring JMS, Artemis CORE & AMQP 1.0 -->
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-jms</artifactId>
         </dependency>
         <dependency>
-            <groupId>org.apache.activemq</groupId>
+            <groupId>org.apache.artemis</groupId>
             <artifactId>artemis-jakarta-client</artifactId>
+            <version>${artemis.version}</version>
         </dependency>
         <dependency>
             <groupId>org.apache.qpid</groupId>
@@ -54,6 +62,13 @@
         <dependency>
             <groupId>org.messaginghub</groupId>
             <artifactId>pooled-jms</artifactId>
+        </dependency>
+
+        <!-- Telemetry & Latency Histograms -->
+        <dependency>
+            <groupId>org.hdrhistogram</groupId>
+            <artifactId>HdrHistogram</artifactId>
+            <version>2.2.2</version>
         </dependency>
 
         <!-- Web, Monitoring & Security (includes Jackson 3 via Spring Boot 4) -->
@@ -84,6 +99,20 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.cyclonedx</groupId>
+                <artifactId>cyclonedx-maven-plugin</artifactId>
+                <configuration>
+                    <schemaVersion>1.5</schemaVersion>
+                    <includeProvidedScope>false</includeProvidedScope>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>default</id>
+                        <?m2e ignore?>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

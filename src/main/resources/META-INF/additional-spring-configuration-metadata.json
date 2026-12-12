@@ -33,6 +33,29 @@
       "name": "app.worker.password",
       "type": "java.lang.String",
       "description": "Basic Auth password used by a coordinator node when calling worker nodes."
+    },
+    {
+      "name": "app.security.enabled",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "Enables Spring Security authentication and CSRF protection for the Web UI and API."
+    },
+    {
+      "name": "app.security.username",
+      "type": "java.lang.String",
+      "defaultValue": "admin",
+      "description": "Administrator username for signing in to the MQ Benchmarker Web UI."
+    },
+    {
+      "name": "app.security.password",
+      "type": "java.lang.String",
+      "defaultValue": "benchmark",
+      "description": "Administrator password for signing in to the MQ Benchmarker Web UI."
+    },
+    {
+      "name": "app.master.key",
+      "type": "java.lang.String",
+      "description": "Master passphrase used to derive the AES-256-GCM key for encrypting stored broker credentials."
     }
   ]
 }

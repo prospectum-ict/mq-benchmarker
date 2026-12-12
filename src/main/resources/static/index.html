@@ -39,6 +39,14 @@
                 </svg>
                 Benchmark
             </button>
+            <button type="button" id="tabBtnResults" class="nav-tab">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <line x1="18" y1="20" x2="18" y2="10"/>
+                    <line x1="12" y1="20" x2="12" y2="4"/>
+                    <line x1="6" y1="20" x2="6" y2="14"/>
+                </svg>
+                Results &amp; Compare
+            </button>
             <button type="button" id="tabBtnSettings" class="nav-tab">
                 <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
                     <circle cx="12" cy="12" r="3"/>
@@ -185,25 +193,40 @@
 
                 <!-- Volume & Tuning Card -->
                 <div class="card">
-                    <h2>
-                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                            <line x1="4" y1="21" x2="4" y2="14"/>
-                            <line x1="4" y1="10" x2="4" y2="3"/>
-                            <line x1="12" y1="21" x2="12" y2="12"/>
-                            <line x1="12" y1="8" x2="12" y2="3"/>
-                            <line x1="20" y1="21" x2="20" y2="16"/>
-                            <line x1="20" y1="12" x2="20" y2="3"/>
-                            <line x1="1" y1="14" x2="7" y2="14"/>
-                            <line x1="9" y1="8" x2="15" y2="8"/>
-                            <line x1="17" y1="16" x2="23" y2="16"/>
-                        </svg>
-                        Volume &amp; Tuning
-                    </h2>
+                    <div class="card-header">
+                        <h2>
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <line x1="4" y1="21" x2="4" y2="14"/>
+                                <line x1="4" y1="10" x2="4" y2="3"/>
+                                <line x1="12" y1="21" x2="12" y2="12"/>
+                                <line x1="12" y1="8" x2="12" y2="3"/>
+                                <line x1="20" y1="21" x2="20" y2="16"/>
+                                <line x1="20" y1="12" x2="20" y2="3"/>
+                                <line x1="1" y1="14" x2="7" y2="14"/>
+                                <line x1="9" y1="8" x2="15" y2="8"/>
+                                <line x1="17" y1="16" x2="23" y2="16"/>
+                            </svg>
+                            Volume &amp; Tuning
+                        </h2>
+                        <div class="header-actions">
+                            <button type="button" id="btnSaveCurrentAsTestSet" class="btn-secondary-sm" title="Save current workload settings as a reusable Test Set">
+                                Save Set
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <label for="savedTestSets">Test Set</label>
+                        <select id="savedTestSets">
+                            <option value="">-- Ad-hoc / Custom --</option>
+                        </select>
+                    </div>
                     <div class="form-row">
                         <label for="stopCondition">Stop Condition</label>
                         <select id="stopCondition">
                             <option value="messages">After X Messages</option>
                             <option value="time" selected>After X Seconds</option>
+                            <option value="sweep">Stepped Benchmark (1..N)</option>
                         </select>
                     </div>
                     <div id="divMessages" class="form-row" style="display: none;">
@@ -214,6 +237,17 @@
                         <label for="duration">Duration (Seconds)</label>
                         <input type="number" id="duration" value="60" min="1">
                     </div>
+                    <div id="divSweepSteps" class="form-row" style="display: none;">
+                        <label for="sweepSteps" title="Comma-separated thread steps">Thread Steps</label>
+                        <input type="text" id="sweepSteps" value="1, 5, 10, 20, 50, 100, 200, 500">
+                    </div>
+                    <div id="divSweepTiming" class="form-row" style="display: none;">
+                        <label for="sweepWarmupSec" title="Warmup seconds + measured duration per step">Warmup / Step (s)</label>
+                        <div class="uri-dual-inputs">
+                            <input type="number" id="sweepWarmupSec" value="5" min="0" max="120" title="Warmup (s) per step">
+                            <input type="number" id="sweepMeasureSec" value="30" min="5" max="3600" title="Duration (s) per step">
+                        </div>
+                    </div>
                     <div class="form-row">
                         <label for="payloadSize">Payload Size</label>
                         <select id="payloadSize">
@@ -222,6 +256,8 @@
                             <option value="2048">2 KB</option>
                             <option value="4096" selected>4 KB</option>
                             <option value="8192">8 KB</option>
+                            <option value="16384">16 KB</option>
+                            <option value="65536">64 KB</option>
                             <option value="custom">Custom</option>
                         </select>
                     </div>
@@ -281,7 +317,7 @@
                         </div>
                     </div>
                 </div>
-            </div>
+            </div>    
 
             <!-- Full-Width Effective Connection URI Bar -->
             <div class="effective-uri-bar">
@@ -314,13 +350,18 @@
             </button>
 
             <div class="card" style="margin-top: 16px;">
-                <h2>
-                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
-                    </svg>
-                    Live Statistics
-                    <span id="timeRemaining" class="section-header-right"></span>
-                </h2>
+                <div class="card-header">
+                    <h2>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                        </svg>
+                        Live Statistics
+                    </h2>
+                    <div class="header-actions">
+                        <span id="timeRemaining" class="section-header-right"></span>
+                        <button type="button" id="btnViewLatestReport" class="btn-secondary-sm" hidden>View Report →</button>
+                    </div>
+                </div>
                 <div class="stats">
                     <div class="stat-box">
                         <div class="stat-label">PRODUCED</div>
@@ -335,6 +376,24 @@
                     <div class="stat-box">
                         <div class="stat-label">STATUS</div>
                         <div class="stat-value" id="valStatus" style="color: #f59e0b;">IDLE</div>
+                        <div id="subStatusPhase" class="stat-rate">Ready</div>
+                    </div>
+                </div>
+                <div class="stats stats-telemetry-row">
+                    <div class="stat-box stat-box-compact">
+                        <div class="stat-label">LATENCY (P99)</div>
+                        <div class="stat-value stat-value-sm" id="valLatencyP99">—</div>
+                        <div id="subLatencyPercentiles" class="stat-rate">p50: — • p99.9: —</div>
+                    </div>
+                    <div class="stat-box stat-box-compact">
+                        <div class="stat-label">ACTIVE CONCURRENCY</div>
+                        <div class="stat-value stat-value-sm" id="valActiveConcurrency">0 threads</div>
+                        <div id="subActivePool" class="stat-rate">0 max connections</div>
+                    </div>
+                    <div class="stat-box stat-box-compact">
+                        <div class="stat-label">CLIENT CONTAINER CPU</div>
+                        <div class="stat-value stat-value-sm" id="valClientCpu">0.0%</div>
+                        <div id="subClientCpuHint" class="stat-rate">Load generator headroom OK</div>
                     </div>
                 </div>
             </div>
@@ -348,6 +407,98 @@
                     Live Console
                 </h2>
                 <div id="terminal"><div class="log-line"><span class="log-tag-info">[READY]</span> Application ready for use.</div></div>
+            </div>
+        </section>
+
+        <!-- ==================== RESULTS & COMPARE VIEW ==================== -->
+        <section id="viewResults" hidden>
+            <div id="resultsBanner" class="settings-banner" hidden></div>
+
+            <!-- Saved Runs History Card -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <line x1="18" y1="20" x2="18" y2="10"/>
+                            <line x1="12" y1="20" x2="12" y2="4"/>
+                            <line x1="6" y1="20" x2="6" y2="14"/>
+                        </svg>
+                        Saved Benchmark Runs
+                        <span id="runsCountBadge" class="broker-badge">0 SAVED</span>
+                    </h2>
+                    <div class="header-actions results-toolbar">
+                        <input type="search" id="resultsSearchInput" class="results-search-input" placeholder="Filter label, profile, protocol...">
+                        <button type="button" id="btnClearComparison" class="btn-secondary-sm" hidden>Clear Compare</button>
+                        <button type="button" id="btnRefreshRuns" class="btn-secondary-sm">Refresh</button>
+                    </div>
+                </div>
+
+                <div class="field-hint" style="margin-bottom: 10px;">
+                    Click a run to inspect its scaling curve and 1-second failover timeline, or check 2 to 3 runs to overlay them side-by-side.
+                </div>
+
+                <div id="runsEmptyState" class="empty-hint" hidden>
+                    No saved benchmark reports yet. Run a Single Benchmark or Thread Sweep to persist telemetry in <code>/data/runs</code>.
+                </div>
+
+                <div id="runsTableWrapper" class="env-table-wrapper results-history-wrapper">
+                    <table class="env-fields-table results-table">
+                        <thead>
+                            <tr>
+                                <th class="col-use" title="Select up to 3 runs to compare">Cmp</th>
+                                <th>Started (UTC)</th>
+                                <th>Label &amp; Profile</th>
+                                <th>Mode &amp; Workload</th>
+                                <th class="num-col">Peak Rate</th>
+                                <th class="num-col">Optimal Threads</th>
+                                <th class="num-col">p99 @ Opt</th>
+                                <th class="actions-col">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="runsTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Active Run / Comparison Analytics Workspace -->
+            <div id="resultsDetailPanel" hidden>
+                <div class="card" style="margin-top: 16px;">
+                    <div class="card-header results-detail-header">
+                        <div>
+                            <h2 id="resultsDetailTitle" style="margin-bottom: 4px;">Run Report</h2>
+                            <div id="resultsDetailSub" class="profile-sub"></div>
+                        </div>
+                        <div class="header-actions results-chart-controls">
+                            <div class="chart-mode-group" role="group" aria-label="Chart mode">
+                                <button type="button" id="chartModeScalingBtn" class="btn-secondary-sm active">Scaling &amp; Saturation</button>
+                                <button type="button" id="chartModeTimelineBtn" class="btn-secondary-sm">1s Timeline &amp; Failover</button>
+                            </div>
+                            <button type="button" id="btnExportChartPng" class="btn-secondary-sm">Export PNG</button>
+                            <button type="button" id="btnExportRunCsv" class="btn-secondary-sm">Export CSV</button>
+                            <button type="button" id="btnExportRunJson" class="btn-secondary-sm">Export JSON</button>
+                        </div>
+                    </div>
+
+                    <div id="resultsKpiGrid" class="results-kpi-grid"></div>
+
+                    <div id="chartMissingNotice" class="settings-banner err" hidden>
+                        Chart.js is not present at <code>/js/chart.umd.min.js</code>. Numerical summaries and CSV/JSON exports remain fully available.
+                    </div>
+
+                    <div id="resultsChartWrapper" class="results-chart-box">
+                        <canvas id="resultsChartCanvas"></canvas>
+                    </div>
+                </div>
+
+                <div class="card" style="margin-top: 16px;">
+                    <h2 id="stepBreakdownTitle">Step-by-Step Telemetry Breakdown</h2>
+                    <div class="env-table-wrapper">
+                        <table class="env-fields-table results-table">
+                            <thead id="stepBreakdownThead"></thead>
+                            <tbody id="stepBreakdownTbody"></tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
         </section>
 
@@ -510,6 +661,126 @@
                         <div class="modal-actions">
                             <button type="submit" class="btn-modal save">Save Broker Profile</button>
                             <button type="button" id="btnResetBrokerForm" class="btn-modal cancel">Clear</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            <!-- Reusable Test Sets -->
+            <div id="testSetsCard" class="card" style="margin-top: 16px;">
+                <div class="card-header">
+                    <h2>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <line x1="4" y1="21" x2="4" y2="14"/>
+                            <line x1="4" y1="10" x2="4" y2="3"/>
+                            <line x1="12" y1="21" x2="12" y2="12"/>
+                            <line x1="12" y1="8" x2="12" y2="3"/>
+                            <line x1="20" y1="21" x2="20" y2="16"/>
+                            <line x1="20" y1="12" x2="20" y2="3"/>
+                        </svg>
+                        Test Sets
+                        <span class="section-header-right">Stored on /data</span>
+                    </h2>
+                    <div class="header-actions">
+                        <input type="file" id="tsImportFileInput" accept=".json,application/json" hidden>
+                        <button type="button" id="btnLoadBasisSweep" class="btn-secondary-sm">Load Basis (1..16)</button>
+                        <button type="button" id="btnLoadFullSweep" class="btn-secondary-sm">Load Full (1..200)</button>
+                        <button type="button" id="btnImportTestSets" class="btn-secondary-sm" title="Import test-sets.json">Import JSON</button>
+                        <button type="button" id="btnExportTestSets" class="btn-secondary-sm" title="Download test-sets.json">Export JSON</button>
+                    </div>
+                </div>
+
+                <div class="testset-settings-layout">
+                    <div id="testSetsList" class="profile-list"></div>
+
+                    <form id="testSetForm" class="settings-form" style="margin-top: 0;" autocomplete="off">
+                        <h3 id="tsFormTitle" class="sub-heading">New Test Set</h3>
+                        <input type="hidden" id="tsId">
+
+                        <div class="form-row">
+                            <label for="tsName">Test Set Name</label>
+                            <input type="text" id="tsName" placeholder="e.g. Order Sweep 1..32 (4 KB)" required>
+                        </div>
+                        <div class="form-row">
+                            <label for="tsMode">Stop Condition</label>
+                            <select id="tsMode">
+                                <option value="sweep" selected>Thread Sweep (1..N)</option>
+                                <option value="time">Fixed Duration (Single Run)</option>
+                                <option value="messages">Fixed Message Count</option>
+                            </select>
+                        </div>
+                        <div id="tsRowSteps" class="form-row">
+                            <label for="tsSweepSteps">Thread Steps</label>
+                            <input type="text" id="tsSweepSteps" value="1, 2, 4, 8, 16" placeholder="1, 2, 4, 8, 16">
+                        </div>
+                        <div id="tsRowSweepTiming" class="form-row">
+                            <label for="tsWarmupSec">Warmup / Step (s)</label>
+                            <div class="uri-dual-inputs">
+                                <input type="number" id="tsWarmupSec" value="5" min="0" max="120" title="Warmup (s) per step">
+                                <input type="number" id="tsStepDurationSec" value="20" min="5" max="3600" title="Measured duration (s) per step">
+                            </div>
+                        </div>
+                        <div id="tsRowSingleDuration" class="form-row" style="display: none;">
+                            <label for="tsSingleDurationSec">Duration (Seconds)</label>
+                            <input type="number" id="tsSingleDurationSec" value="60" min="1">
+                        </div>
+                        <div id="tsRowMessages" class="form-row" style="display: none;">
+                            <label for="tsTotalMessages">Total Messages</label>
+                            <input type="number" id="tsTotalMessages" value="500000" min="1">
+                        </div>
+                        <div class="form-row">
+                            <label for="tsPayloadPreset">Payload Size</label>
+                            <select id="tsPayloadPreset">
+                                <option value="512">512 Bytes</option>
+                                <option value="1024">1 KB</option>
+                                <option value="2048">2 KB</option>
+                                <option value="4096" selected>4 KB</option>
+                                <option value="8192">8 KB</option>
+                                <option value="16384">16 KB</option>
+                                <option value="65536">64 KB</option>
+                                <option value="custom">Custom</option>
+                            </select>
+                        </div>
+                        <div id="tsRowCustomPayload" class="form-row" style="display: none;">
+                            <label for="tsCustomPayloadSize">Custom Size (Bytes)</label>
+                            <input type="number" id="tsCustomPayloadSize" value="10240" min="1">
+                        </div>
+                        <div class="form-row">
+                            <label for="tsRole">Role</label>
+                            <select id="tsRole">
+                                <option value="KEEP" selected>-- Keep Current Role --</option>
+                                <option value="BOTH">BOTH</option>
+                                <option value="SENDER">SENDER</option>
+                                <option value="RECEIVER">RECEIVER</option>
+                                <option value="REQUESTER">REQUESTER</option>
+                                <option value="RESPONDER">RESPONDER</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="tsPersistent">Persistence</label>
+                            <select id="tsPersistent">
+                                <option value="true" selected>Persistent</option>
+                                <option value="false">Non-Persistent</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="tsTxEnabled">Transactionality</label>
+                            <select id="tsTxEnabled">
+                                <option value="false" selected>No (Auto-Acknowledge)</option>
+                                <option value="true">Yes (Commit per msg)</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="tsPurgeQueues">Purge Before Start</label>
+                            <select id="tsPurgeQueues">
+                                <option value="false" selected>No</option>
+                                <option value="true">Yes (Drain queues)</option>
+                            </select>
+                        </div>
+                        <div id="tsDurationSummary" class="field-hint" style="text-align: right; margin-bottom: 8px;"></div>
+
+                        <div class="modal-actions">
+                            <button type="submit" class="btn-modal save">Save Test Set</button>
+                            <button type="button" id="btnResetTestSetForm" class="btn-modal cancel">Clear</button>
                         </div>
                     </form>
                 </div>
@@ -891,6 +1162,7 @@
         </div>
     </div>
 
+    <script src="/js/chart.umd.min.js"></script>
     <script type="module" src="/js/main.js"></script>
 </body>
 </html>

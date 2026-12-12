@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing Git tag or ref to build and scan (e.g. v0.6.0)'
+        description: 'Existing Git tag or ref to build and scan (e.g. v0.7.0)'
         required: true
-        default: 'v0.6.0'
+        default: 'v0.7.0'
 
 permissions:
   contents: write
@@ -19,6 +19,7 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  OCI_DESCRIPTION: Multi-protocol MQ capacity & HA/failover benchmarker with Stepped Benchmarks, run comparison, XSD XML envelopes, dynamic JMS headers, and a hardened rootless Distroless Web UI.
 
 jobs:
   build-and-publish:
@@ -33,36 +34,56 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Extract version and metadata
         id: meta
         env:
           RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           VERSION="${RAW_TAG#v}"
+          IMAGE_LOWER="${REGISTRY}/${IMAGE_NAME,,}"
           echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "image_lower=${REGISTRY}/${IMAGE_NAME,,}" >> "$GITHUB_OUTPUT"
+          echo "image_lower=${IMAGE_LOWER}" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "tags=${IMAGE_LOWER}:${VERSION}" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "tags=${IMAGE_LOWER}:${VERSION},${IMAGE_LOWER}:latest" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Build and push container image
+      - name: Build container image locally for verification
         uses: docker/build-push-action@v7
         with:
           context: .
-          push: true
-          tags: ${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }},${{ steps.meta.outputs.image_lower }}:latest
+          pull: true
+          load: true
+          push: false
+          provenance: false
+          build-args: |
+            SKIP_TESTS=false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}
           labels: |
             org.opencontainers.image.title=MQ Benchmarker
-            org.opencontainers.image.description=Enterprise JMS and AMQP 1.0 load and performance benchmarker
+            org.opencontainers.image.description=${{ env.OCI_DESCRIPTION }}
+            org.opencontainers.image.vendor=Prospectum-ICT B.V.
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
             org.opencontainers.image.licenses=Apache-2.0
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Run container hardening verification & extract CycloneDX SBOM
+        run: |
+          if [[ -f ./verify-hardening.sh ]]; then
+            chmod +x ./verify-hardening.sh
+            ./verify-hardening.sh "${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}"
+          fi
+          CID="$(docker create "${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}")"
+          docker cp "${CID}:/app/sbom.cdx.json" "mq-benchmarker-${{ steps.meta.outputs.version }}-sbom.cdx.json"
+          docker rm -f "${CID}" >/dev/null
 
       - name: Scan image with Trivy (SARIF for Security tab)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -76,7 +97,7 @@ jobs:
           exit-code: '0'
 
       - name: Upload Trivy scan results to GitHub Security
-        if: hashFiles('trivy-results.sarif') != ''
+        if: always() && hashFiles('trivy-results.sarif') != ''
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: 'trivy-results.sarif'
@@ -90,11 +111,13 @@ jobs:
           image-ref: ${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}
           format: 'table'
           output: 'trivy-summary.txt'
+          vuln-type: 'os,library'
+          ignore-unfixed: true
           severity: 'CRITICAL,HIGH,MEDIUM'
           exit-code: '0'
 
       - name: Publish Trivy summary to Actions overview
-        if: hashFiles('trivy-summary.txt') != ''
+        if: always() && hashFiles('trivy-summary.txt') != ''
         run: |
           {
             echo "### Container Vulnerability Scan (${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }})"
@@ -103,9 +126,38 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push verified container image to GHCR
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          provenance: mode=max
+          build-args: |
+            SKIP_TESTS=false
+          cache-from: type=gha
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=MQ Benchmarker
+            org.opencontainers.image.description=${{ env.OCI_DESCRIPTION }}
+            org.opencontainers.image.vendor=Prospectum-ICT B.V.
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
+          files: |
+            mq-benchmarker-${{ steps.meta.outputs.version }}-sbom.cdx.json
