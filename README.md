@@ -15,7 +15,7 @@ Designed for integration architects, platform engineers, and middleware teams, M
 
 | XML / XSD Message Envelope | Stepped Benchmark & p95 Saturation | HA / Failover & Client URI Options |
 | :---: | :---: | :---: |
-| ![XML / XSD Envelope](docs/screenshots/xsd-envelope-modal.png) | ![Stepped Benchmark & Saturation](docs/screenshots/stepped-benchmark-chart.png) | ![HA & Client URI Options](docs/screenshots/ha-uri-options-modal.png) |
+| ![XML / XSD Envelope](docs/screenshots/xsd-envelope-modal.png) | ![Stepped Benchmark & Saturation](docs/screenshots/stepped-timeline-chart.png) | ![HA & Client URI Options](docs/screenshots/ha-uri-options-modal.png) |
 
 ---
 
