@@ -49,16 +49,15 @@ public class RunReportRepository {
             @Value("${app.config.dir:${CONFIG_DIR:./data}}") String configDir,
             @Value("${app.runs.max-retained:200}") int maxRetainedRuns) {
         this.mapper = mapper;
-        this.runsDir = Paths.get(configDir, "runs");
+        this.runsDir = Paths.get(configDir, "runs").toAbsolutePath().normalize();
         this.indexFile = this.runsDir.resolve("index.json");
         this.maxRetainedRuns = Math.max(10, maxRetainedRuns);
     }
 
     public synchronized void save(RunReport report) {
-        validateSafeRunId(report.runId());
+        Path targetFile = resolveSafeRunFile(report.runId());
         try {
             Files.createDirectories(runsDir);
-            Path targetFile = runsDir.resolve(report.runId() + ".json");
             writeJsonAtomically(targetFile, report);
 
             List<RunIndexEntry> index = new ArrayList<>(findAllIndexEntries());
@@ -67,7 +66,11 @@ public class RunReportRepository {
 
             while (index.size() > maxRetainedRuns) {
                 RunIndexEntry evicted = index.removeLast();
-                Files.deleteIfExists(runsDir.resolve(evicted.runId() + ".json"));
+                try {
+                    Files.deleteIfExists(resolveSafeRunFile(evicted.runId()));
+                } catch (IllegalArgumentException ex) {
+                    log.warn("Skipping deletion of invalid evicted runId '{}': {}", evicted.runId(), ex.getMessage());
+                }
             }
             writeJsonAtomically(indexFile, index);
         } catch (Exception e) {
@@ -91,8 +94,7 @@ public class RunReportRepository {
     }
 
     public Optional<RunReport> findById(String runId) {
-        validateSafeRunId(runId);
-        Path file = runsDir.resolve(runId + ".json");
+        Path file = resolveSafeRunFile(runId);
         if (!Files.exists(file)) {
             return Optional.empty();
         }
@@ -105,9 +107,9 @@ public class RunReportRepository {
     }
 
     public synchronized boolean deleteById(String runId) {
-        validateSafeRunId(runId);
+        Path file = resolveSafeRunFile(runId);
         try {
-            boolean deleted = Files.deleteIfExists(runsDir.resolve(runId + ".json"));
+            boolean deleted = Files.deleteIfExists(file);
             List<RunIndexEntry> updated = new ArrayList<>(findAllIndexEntries());
             updated.removeIf(e -> e.runId().equals(runId));
             if (Files.exists(runsDir)) {
@@ -145,6 +147,19 @@ public class RunReportRepository {
               .append(s.clientBottleneck()).append('\n');
         }
         return sb.toString();
+    }
+
+    private Path resolveSafeRunFile(String runId) {
+        validateSafeRunId(runId);
+        Path baseDir = runsDir.toAbsolutePath().normalize();
+        Path file = baseDir.resolve(runId + ".json").toAbsolutePath().normalize();
+        if (!file.startsWith(baseDir)) {
+            throw new IllegalArgumentException("Invalid run report path");
+        }
+        if (!baseDir.equals(file.getParent())) {
+            throw new IllegalArgumentException("Run report must reside directly in runs directory");
+        }
+        return file;
     }
 
     private void writeJsonAtomically(Path target, Object payload) throws Exception {

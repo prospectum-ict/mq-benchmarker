@@ -110,7 +110,7 @@ public class DriverPluginManager {
             @Value("${app.drivers.allow-unpinned-upload:${APP_DRIVERS_ALLOW_UNPINNED_UPLOAD:false}}") boolean allowUnpinnedUpload
     ) {
         this.mapper = mapper;
-        this.driversBaseDir = Paths.get(configDir, "drivers");
+        this.driversBaseDir = Paths.get(configDir, "drivers").toAbsolutePath().normalize();
         this.stateFile = this.driversBaseDir.resolve("driver-state.json");
         this.mavenBaseUrl = mavenBaseUrl.endsWith("/")
                 ? mavenBaseUrl.substring(0, mavenBaseUrl.length() - 1)
@@ -222,16 +222,16 @@ public class DriverPluginManager {
         ensureMutable();
         CatalogDriverEntry entry = requireCatalogEntry(driverId);
         if (entry.builtIn()) {
-            return setDriverEnabled(driverId, true, true);
+            return setDriverEnabled(entry.id(), true, true);
         }
         if ("UPLOAD_ONLY".equalsIgnoreCase(entry.installMode())) {
-            throw new IllegalArgumentException("Driver '" + driverId + "' requires manual JAR upload.");
+            throw new IllegalArgumentException("Driver '" + entry.id() + "' requires manual JAR upload.");
         }
         if (!allowInsecureMirror && !mavenBaseUrl.toLowerCase(Locale.ROOT).startsWith("https://")) {
             throw new SecurityException("Refusing non-HTTPS Maven mirror URL: " + mavenBaseUrl);
         }
 
-        Path driverDir = driversBaseDir.resolve(entry.id());
+        Path driverDir = resolveSafeDriverDir(entry.id());
         Files.createDirectories(driverDir);
 
         List<InstalledArtifactAudit> audits = new ArrayList<>();
@@ -261,7 +261,7 @@ public class DriverPluginManager {
         recordInstalledAudits(entry.id(), audits);
         setDriverEnabledInternal(entry.id(), true, state.setupCompleted());
         tryActivatePlugin(entry);
-        return getSingleStatus(driverId);
+        return getSingleStatus(entry.id());
     }
 
     /**
@@ -293,20 +293,20 @@ public class DriverPluginManager {
 
         if (matchingArtifact == null) {
             throw new IllegalArgumentException(
-                    "Unexpected filename '" + fileName + "' for driver " + driverId
+                    "Unexpected filename '" + fileName + "' for driver " + entry.id()
                             + ". Expected one of: " + expectedNames);
         }
 
         if (matchingArtifact.sha256() == null || matchingArtifact.sha256().isBlank()) {
             if (!allowUnpinnedUpload) {
                 throw new SecurityException("Unpinned custom JAR uploads are disabled. "
-                        + "Set APP_DRIVERS_ALLOW_UNPINNED_UPLOAD=true to allow licensed uploads for " + driverId);
+                        + "Set APP_DRIVERS_ALLOW_UNPINNED_UPLOAD=true to allow licensed uploads for " + entry.id());
             }
         } else {
             requireValidPinnedSha256(matchingArtifact);
         }
 
-        Files.createDirectories(driversBaseDir.resolve(entry.id()));
+        Files.createDirectories(resolveSafeDriverDir(entry.id()));
         InstalledArtifactAudit audit = streamVerifyAndStoreJar(
                 entry.id(), matchingArtifact, uploadedStream, "MANUAL_UPLOAD", actorUsername);
 
@@ -317,7 +317,7 @@ public class DriverPluginManager {
             setDriverEnabledInternal(entry.id(), true, state.setupCompleted());
             tryActivatePlugin(entry);
         }
-        return getSingleStatus(driverId);
+        return getSingleStatus(entry.id());
     }
 
     public synchronized DriverStatusView setDriverEnabled(
@@ -327,19 +327,19 @@ public class DriverPluginManager {
 
         if (enabled && !entry.builtIn() && !areAllArtifactsPresentOnDisk(entry)) {
             throw new IllegalStateException(
-                    "Cannot enable driver '" + driverId + "': JAR artifacts are not installed yet.");
+                    "Cannot enable driver '" + entry.id() + "': JAR artifacts are not installed yet.");
         }
 
-        setDriverEnabledInternal(driverId, enabled, markSetupCompleted);
+        setDriverEnabledInternal(entry.id(), enabled, markSetupCompleted);
 
         if (!entry.builtIn()) {
             if (enabled) {
                 tryActivatePlugin(entry);
             } else {
-                unloadPlugin(driverId);
+                unloadPlugin(entry.id());
             }
         }
-        return getSingleStatus(driverId);
+        return getSingleStatus(entry.id());
     }
 
     public synchronized void completeInitialSetup(Set<String> enabledBuiltInIds) {
@@ -365,22 +365,39 @@ public class DriverPluginManager {
             throw new IllegalArgumentException("Built-in drivers cannot be uninstalled (disable them instead).");
         }
 
-        unloadPlugin(driverId);
-        setDriverEnabledInternal(driverId, false, state.setupCompleted());
+        unloadPlugin(entry.id());
+        lastLoadErrors.remove(entry.id());
+        setDriverEnabledInternal(entry.id(), false, state.setupCompleted());
 
-        Path dir = driversBaseDir.resolve(driverId);
+        Path baseDir = driversBaseDir.toAbsolutePath().normalize();
+        Path dir = baseDir.resolve(entry.id()).toAbsolutePath().normalize();
+        if (!dir.startsWith(baseDir)) {
+            throw new IllegalArgumentException("Invalid driver id path.");
+        }
+        if (!baseDir.equals(dir.getParent())) {
+            throw new IllegalArgumentException("Driver directory must reside directly under base directory.");
+        }
+
         if (Files.exists(dir) && entry.artifacts() != null) {
             for (CatalogArtifact art : entry.artifacts()) {
-                Files.deleteIfExists(dir.resolve(art.fileName()));
+                Path artifactPath = dir.resolve(art.fileName()).toAbsolutePath().normalize();
+                if (!artifactPath.startsWith(dir)) {
+                    throw new IllegalArgumentException("Invalid artifact file path.");
+                }
+                if (!dir.equals(artifactPath.getParent())) {
+                    throw new IllegalArgumentException("Artifact must reside directly inside driver directory.");
+                }
+                Files.deleteIfExists(artifactPath);
+            }
+            try {
+                Files.deleteIfExists(dir);
+            } catch (IOException ignored) {
+                // Keep directory if non-catalog files remain present
             }
         }
 
-        Map<String, List<InstalledArtifactAudit>> audits = new LinkedHashMap<>(state.installedArtifacts());
-        audits.remove(driverId);
-        this.state = new PersistedDriverState(1, state.setupCompleted(), state.enabledDriverIds(), audits);
-        persistStateAtomically(this.state);
-        lastLoadErrors.remove(driverId);
-        return getSingleStatus(driverId);
+        removeInstalledAudits(entry.id());
+        return getSingleStatus(entry.id());
     }
 
     private InstalledArtifactAudit streamVerifyAndStoreJar(
@@ -391,7 +408,7 @@ public class DriverPluginManager {
             String actor) throws Exception {
 
         Path targetJar = resolveArtifactPath(driverId, artifact.fileName());
-        Path partFile = targetJar.resolveSibling(artifact.fileName() + ".part");
+        Path partFile = resolveArtifactPath(driverId, artifact.fileName() + ".part");
 
         MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
         long totalBytes = 0L;
@@ -607,18 +624,32 @@ public class DriverPluginManager {
     }
 
     private void recordInstalledAudits(String driverId, List<InstalledArtifactAudit> audits) {
-        Map<String, List<InstalledArtifactAudit>> map = new LinkedHashMap<>(state.installedArtifacts());
+        Map<String, List<InstalledArtifactAudit>> map = state.installedArtifacts() != null
+                ? new LinkedHashMap<>(state.installedArtifacts())
+                : new LinkedHashMap<>();
         map.put(driverId, List.copyOf(audits));
         this.state = new PersistedDriverState(1, state.setupCompleted(), state.enabledDriverIds(), map);
         persistStateAtomically(this.state);
     }
 
     private void upsertSingleAudit(String driverId, InstalledArtifactAudit audit) {
-        Map<String, List<InstalledArtifactAudit>> map = new LinkedHashMap<>(state.installedArtifacts());
+        Map<String, List<InstalledArtifactAudit>> map = state.installedArtifacts() != null
+                ? new LinkedHashMap<>(state.installedArtifacts())
+                : new LinkedHashMap<>();
         List<InstalledArtifactAudit> list = new ArrayList<>(map.getOrDefault(driverId, List.of()));
         list.removeIf(a -> a.fileName().equals(audit.fileName()));
         list.add(audit);
         map.put(driverId, List.copyOf(list));
+        this.state = new PersistedDriverState(1, state.setupCompleted(), state.enabledDriverIds(), map);
+        persistStateAtomically(this.state);
+    }
+
+    private void removeInstalledAudits(String driverId) {
+        if (state.installedArtifacts() == null || !state.installedArtifacts().containsKey(driverId)) {
+            return;
+        }
+        Map<String, List<InstalledArtifactAudit>> map = new LinkedHashMap<>(state.installedArtifacts());
+        map.remove(driverId);
         this.state = new PersistedDriverState(1, state.setupCompleted(), state.enabledDriverIds(), map);
         persistStateAtomically(this.state);
     }
@@ -636,11 +667,36 @@ public class DriverPluginManager {
         }
     }
 
+    private Path resolveSafeDriverDir(String driverId) {
+        if (driverId == null || driverId.isBlank()
+                || driverId.contains("..") || driverId.contains("/") || driverId.contains("\\")) {
+            throw new IllegalArgumentException("Invalid driverId: " + driverId);
+        }
+        Path baseDir = driversBaseDir.toAbsolutePath().normalize();
+        Path dir = baseDir.resolve(driverId).toAbsolutePath().normalize();
+        if (!dir.startsWith(baseDir)) {
+            throw new IllegalArgumentException("Invalid driver id path.");
+        }
+        if (!baseDir.equals(dir.getParent())) {
+            throw new IllegalArgumentException("Driver directory must reside directly under base directory.");
+        }
+        return dir;
+    }
+
     private Path resolveArtifactPath(String driverId, String fileName) {
-        if (fileName.contains("..") || fileName.contains("/") || fileName.contains("\\")) {
+        if (fileName == null || fileName.isBlank()
+                || fileName.contains("..") || fileName.contains("/") || fileName.contains("\\")) {
             throw new IllegalArgumentException("Invalid artifact filename: " + fileName);
         }
-        return driversBaseDir.resolve(driverId).resolve(fileName);
+        Path dir = resolveSafeDriverDir(driverId);
+        Path artifactPath = dir.resolve(fileName).toAbsolutePath().normalize();
+        if (!artifactPath.startsWith(dir)) {
+            throw new IllegalArgumentException("Invalid artifact file path.");
+        }
+        if (!dir.equals(artifactPath.getParent())) {
+            throw new IllegalArgumentException("Artifact must reside directly inside driver directory.");
+        }
+        return artifactPath;
     }
 
     private boolean areAllArtifactsPresentOnDisk(CatalogDriverEntry entry) {
