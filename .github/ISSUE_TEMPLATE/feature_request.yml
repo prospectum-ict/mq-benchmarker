@@ -1,0 +1,34 @@
+name: Feature Request
+description: Propose a focused enhancement to benchmark modes, metrics, or usability.
+title: "[Enhancement]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Tip:** For larger architectural proposals, new broker drivers, or roadmap questions, please start a thread in [GitHub Discussions](https://github.com/prospectum-ict/mq-benchmarker/discussions) first to align on open-source core scope.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What real-world broker testing or capacity-planning scenario does this solve?
+      placeholder: "When benchmarking HA failover under sustained load, it is difficult to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, metric, or UI/API improvement you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or Workarounds Considered
+      description: Any current workarounds or alternative approaches you have tried.
+    validations:
+      required: false

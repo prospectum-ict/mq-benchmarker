@@ -1,0 +1,77 @@
+name: Bug Report
+description: Report a reproducible bug, latency/throughput discrepancy, or container runtime issue.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report. **Before submitting, ensure all broker credentials, `APP_MASTER_KEY` values, and internal hostnames are redacted.**
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the problem.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to reproduce the behavior (e.g., benchmark mode, concurrency steps, queue count, payload/XSD setup).
+      placeholder: |
+        1. Start sandbox or container with...
+        2. Select profile / protocol...
+        3. Run Stepped Benchmark with...
+        4. Observe error / metric...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: MQ Benchmarker Version / Image Tag
+      placeholder: "v0.7.0 (ghcr.io/prospectum-ict/mq-benchmarker:0.7.0)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Target Broker & Protocol
+      options:
+        - Apache Artemis — CORE
+        - Apache Artemis — AMQP 1.0
+        - Red Hat AMQ Broker — CORE
+        - Red Hat AMQ Broker — AMQP 1.0
+        - Local Docker Compose Demo Sandbox
+        - Other (specify in Environment below)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Broker Version & Container Runtime
+      placeholder: "Apache Artemis 2.x, Docker 27 / rootless Podman 5 on Linux"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Sanitized Config
+      description: Paste relevant console/container output (secrets masked).
+      render: text
+    validations:
+      required: false

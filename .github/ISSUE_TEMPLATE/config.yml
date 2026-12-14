@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, Ideas & Roadmap (GitHub Discussions)
+    url: https://github.com/prospectum-ict/mq-benchmarker/discussions
+    about: Ask usage questions, share benchmark results, or discuss new broker drivers and architectural ideas before opening a PR.
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/prospectum-ict/mq-benchmarker/security/policy
+    about: Do not report security vulnerabilities in public issues. Follow SECURITY.md or email security@mqbenchmarker.com.
