@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-14
+
+### Added
+- **Optional Open-Loop Pacing & Coordinated Omission Correction:**
+  - Added `targetRateMsgPerSec` and `targetRatePerThreadMsgPerSec` open-loop pacing schedules to `SweepPlan`, `BenchmarkEngine`, and `RunTelemetryCollector`, backed by bounded HdrHistogram `recordValueWithExpectedInterval` Coordinated Omission correction without post-failover catch-up bursts.
+- **Explicit Latency Semantics & Send-Mode Telemetry (`RunReport` Schema v2):**
+  - Recorded `effectiveSendMode` (`SYNC_BROKER_ACK`, `SYNC_TX_COMMIT`, `ASYNC_CONFIRMATION_WINDOW`, `ASYNC_SOCKET_BUFFER`), `latencyMetric`, `latencyUnit` (`us` vs. `ms`), `pacingMode`, and `p95AtOptimalMicros` across `RunReport`, `/api/benchmark/stats`, `index.json`, and CSV exports while maintaining full Jackson 3 backward compatibility with saved `v0.7.0` reports.
+  - Added automatic methodology notices in **Results -> Side-by-Side Comparison** when comparing runs with different sync/async send modes or latency units.
+- **Sign-In Brute-Force Rate Limiting (`LoginRateLimiter`):**
+  - Added memory-bounded per-IP sliding-window throttling on `POST /login` (`APP_LOGIN_MAX_ATTEMPTS=5` per `60s`), rejecting excess attempts with HTTP `429 Too Many Requests` (`Retry-After`) prior to `BCrypt` hashing and emitting `UI_LOGIN` `RATE_LIMITED` audit events.
+- **Embedded Broker Integration Suite & Pre-Merge Container Gate:**
+  - Added automated JUnit 5 tests covering `BenchmarkEngine` against an in-memory Embedded Apache Artemis broker (CORE & AMQP 1.0), Spring Security filter-chain enforcement, credential binding, corruption quarantine, Coordinated Omission histograms, and knee detection.
+  - Extended `.github/workflows/ci.yml` to build the container image, run `./verify-hardening.sh`, and enforce a blocking Trivy `CRITICAL`/`HIGH` vulnerability gate on every pull request and push to `main`.
+
+### Changed
+- **Lock-Free Engine State Machine, Scoped `RunContext` & Bounded Virtual Threads:**
+  - Refactored `BenchmarkEngine` around an atomic `EngineLifecycleState` (`IDLE`, `STARTING`, `PURGING`, `RUNNING`, `STOPPING`) and per-run isolated `RunContext` instances, eliminating `stop()` stalls on blocking broker handshakes and preventing teardown/start race conditions across consecutive runs.
+  - Replaced all `parallelStream()` blocking JMS connection, listener container, and queue-purge operations with semaphore-bounded Java 25 Virtual Thread executors so parallel I/O scales reliably on 1–2 vCPU containers.
+- **Explicit HTTP Error Contracts on `/api/benchmark/start`:**
+  - `BenchmarkController.start` now returns `409 Conflict` when a run is already active/stopping or configuration storage is locked, and `400 Bad Request` with structured JSON `{"error": "..."}` messages on invalid XSD schemas, custom headers, host-guard blocks, or profile bindings.
+- **Project & OCI Metadata Alignment:**
+  - Updated `pom.xml`, `README.md`, `SECURITY.md`, and `release.yml` OCI image labels to `https://mqbenchmarker.com` and `Prospectum ICT B.V.`.
+
+### Fixed
+- **Session-Cached `RESPONDER` Reply Producer:** Cached a reusable anonymous `MessageProducer` and `TextMessage` per listener JMS `Session` (`CachedReplySender`), eliminating per-message AMQP 1.0 link `ATTACH`/`DETACH` round-trips in `qpid-jms-client`.
+- **Honest `RECEIVER` Wall-Clock Millisecond Precision:** Quantized `JMSTimestamp` transit latency to whole milliseconds (`ms`) without fabricating `1 µs` sub-millisecond values on same-millisecond arrivals, and added explicit negative NTP clock-skew sample detection.
+- **Saturation Knee Detection After Throughput Dips:** `SweepOrchestrator.computeHighlights` now evaluates throughput gains and `p99` jumps against the highest optimal step throughput achieved so far rather than only the immediately preceding step, and skips saturation triggers on steps affected by failover reconnects.
+- Fixed the Markdown link formatting inside the *30-Second Local Sandbox* `curl` command in `README.md` and aligned `Dockerfile` / `CHANGELOG.md` build-stage references to `eclipse-temurin:25-jdk-ubi10-minimal`.
+
+### Security
+- **Fail-Fast Default Password Policy:** Startup now aborts when `APP_SECURITY_ENABLED=true` and `APP_SECURITY_PASSWORD` / `APP_ADMIN_PASS` is unset, shorter than 12 characters, or set to a default/placeholder value unless `APP_ALLOW_INSECURE_DEFAULTS=true` is explicitly enabled (`docker-compose.demo.yml` now sets this opt-in and binds demo ports strictly to `127.0.0.1`).
+- **Fail-Closed Proxy, Purge & Driver Plugin Defaults:** Changed `FORWARDED_HEADERS_STRATEGY` default from `framework` to `none`, changed backend `purgeQueues` default from `true` to `false`, locked external runtime JAR plugin endpoints by default (`app.drivers.locked=true`, including `denyAll()` on mutations when `APP_SECURITY_ENABLED=false`), and removed unpinned external driver entries from `driver-catalog.json`.
+- **Strict Stored Credential Binding:** `ConfigStorageService.resolveRuntimeConfig` now decrypts stored Auth Profile passwords exclusively for their linked saved Broker Profile (`brokerUrl`, `protocol`, and `additionalNodes`) and rejects ad-hoc TLS verification downgrades (`verifyHost=false`).
+- **Corruption Quarantine & Key-Mismatch Protection:** Unreadable `benchmarker-config.json` or `test-sets.json` files are copied to `*.corrupt-<timestamp>` and write-locked (`HTTP 409 Conflict`) instead of overwriting existing profiles with defaults; `SecretCryptoService.decrypt` now throws `CredentialDecryptionException` on master-key mismatches and emits a `LOCAL_VOLUME_MASTER_KEY` warning when `APP_MASTER_KEY` is omitted.
+- **Expanded `BrokerHostGuard` & Verified Single-Build Releases:** Added Azure WireServer (`168.63.129.16`), Oracle Cloud IMDS (`192.0.0.192`), NAT64 (`64:ff9b::/96`), mandatory runtime DNS resolution, and a 30-second JVM positive DNS cache TTL; updated `release.yml` to enforce a blocking Trivy `CRITICAL`/`HIGH` gate (`exit-code: '1'`, `.trivyignore` supported) and push the exact verified local image ID without rebuilding.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added
@@ -34,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Replaced LIFO idle connection-pool collapse with dedicated `ProducerConnectionSlot` physical TCP connection striping, parallel pre-step TCP handshake establishment, and balanced 1-to-1 per-queue `DefaultMessageListenerContainer` consumer scaling.
   - Ordered graceful shutdown sequence stopping producer workers before draining consumer containers to prevent flow-control stalls.
 - **Zero-CVE Build Stage & Container Memory Tuning:**
-  - Migrated Docker build stage to `eclipse-temurin:25-jdk-noble` with script-only Apache Maven Wrapper (`./mvnw`, Maven `3.10.2`).
+  - Migrated Docker build stage to `eclipse-temurin:25-jdk-ubi10-minimal` with script-only Apache Maven Wrapper (`./mvnw`, Maven `3.10.2`).
   - Tuned container JVM defaults (`-XX:MaxRAMPercentage=65.0 -Xss512k -XX:+ExitOnOutOfMemoryError -Djava.io.tmpdir=/tmp`) to reserve sufficient native off-heap memory for 1,000 concurrent platform threads (`500 P / 500 C`) and read-only root filesystems.
 
 ### Security

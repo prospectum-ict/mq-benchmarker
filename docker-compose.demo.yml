@@ -1,4 +1,4 @@
-# 30-Second Local Sandbox: Apache Artemis + MQ Benchmarker v0.7.0
+# 30-Second Local Sandbox: Apache Artemis + MQ Benchmarker v0.7.1
 # Start:   docker compose -f docker-compose.demo.yml up -d
 # Cleanup: docker compose -f docker-compose.demo.yml down -v
 
@@ -10,10 +10,10 @@ services:
       ARTEMIS_USER: "artemis"
       ARTEMIS_PASSWORD: "artemis"
     ports:
-      - "8080:8080"   # MQ Benchmarker Web UI -> http://localhost:8080
-      - "8161:8161"   # Artemis Management Console -> http://localhost:8161/console
-      - "61616:61616" # CORE & multi-protocol acceptor
-      - "5672:5672"   # Dedicated AMQP 1.0 acceptor
+      - "127.0.0.1:8080:8080"   # MQ Benchmarker Web UI -> http://localhost:8080
+      - "127.0.0.1:8161:8161"   # Artemis Management Console -> http://localhost:8161/console
+      - "127.0.0.1:61616:61616" # CORE & multi-protocol acceptor
+      - "127.0.0.1:5672:5672"   # Dedicated AMQP 1.0 acceptor
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 61616 || exit 1"]
       interval: 5s
@@ -21,7 +21,7 @@ services:
       retries: 12
 
   mq-benchmarker:
-    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.0
+    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.1
     container_name: mqbench-demo-ui
     network_mode: "service:artemis"
     depends_on:
@@ -40,6 +40,7 @@ services:
     environment:
       APP_SECURITY_USERNAME: "admin"
       APP_SECURITY_PASSWORD: "benchmark"
+      APP_ALLOW_INSECURE_DEFAULTS: "true"
       APP_MASTER_KEY: "demo-only-local-master-key-change-in-prod"
       FORWARDED_HEADERS_STRATEGY: "none"
 

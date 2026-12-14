@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
 package nl.prospectumict.mqbenchmarker.security;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
@@ -27,9 +28,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Zero-configuration URI & SSRF hygiene guard.
- * Environment isolation (DTAP) belongs in network/Kubernetes egress policies;
- * this guard strictly blocks non-broker transport schemes and cloud metadata/wildcard SSRF targets.
+ * Broker transport scheme & cloud metadata target guard.
+ * Enforces allowed broker schemes (tcp, ssl, amqp, amqps) and blocks wildcard, multicast,
+ * link-local, and cloud IMDS/WireServer targets (AWS, GCP, Azure, OCI, Alibaba).
  */
 @Component
 public class BrokerHostGuard {
@@ -40,8 +41,11 @@ public class BrokerHostGuard {
 
     private static final Set<String> BLOCKED_METADATA_HOSTNAMES = Set.of(
             "metadata.google.internal",
+            "metadata.goog",
             "metadata",
-            "instance-data"
+            "instance-data",
+            "metadata.azure.com",
+            "metadata.oraclecloud.com"
     );
 
     @FunctionalInterface
@@ -52,17 +56,42 @@ public class BrokerHostGuard {
     private record ParsedEndpoint(String scheme, String bareHost, int port) {}
 
     private final HostResolver hostResolver;
+    private final boolean requireResolvableHost;
+    private final boolean blockLoopback;
+    private final boolean blockPrivateNetworks;
+
+    public BrokerHostGuard() {
+        this(InetAddress::getAllByName, false, false, false);
+    }
 
     @Autowired
-    public BrokerHostGuard() {
-        this(InetAddress::getAllByName);
+    public BrokerHostGuard(
+            @Value("${app.security.require-resolvable-host:true}") boolean requireResolvableHost,
+            @Value("${app.security.block-loopback:false}") boolean blockLoopback,
+            @Value("${app.security.block-private-networks:false}") boolean blockPrivateNetworks) {
+        this(InetAddress::getAllByName, requireResolvableHost, blockLoopback, blockPrivateNetworks);
     }
 
     BrokerHostGuard(HostResolver hostResolver) {
+        this(hostResolver, false, false, false);
+    }
+
+    public BrokerHostGuard(
+            HostResolver hostResolver,
+            boolean requireResolvableHost,
+            boolean blockLoopback,
+            boolean blockPrivateNetworks) {
         this.hostResolver = hostResolver;
+        this.requireResolvableHost = requireResolvableHost;
+        this.blockLoopback = blockLoopback;
+        this.blockPrivateNetworks = blockPrivateNetworks;
     }
 
     public void validateEffectiveUri(String effectiveUri) {
+        validateUriInternal(effectiveUri, this.requireResolvableHost);
+    }
+
+    private void validateUriInternal(String effectiveUri, boolean enforceDnsResolution) {
         if (effectiveUri == null || effectiveUri.isBlank()) {
             throw new SecurityException("Broker URI must not be empty.");
         }
@@ -80,11 +109,11 @@ public class BrokerHostGuard {
         }
 
         for (ParsedEndpoint ep : endpoints) {
-            validateEndpoint(ep);
+            validateEndpoint(ep, enforceDnsResolution);
         }
     }
 
-    private void validateEndpoint(ParsedEndpoint ep) {
+    private void validateEndpoint(ParsedEndpoint ep, boolean enforceDnsResolution) {
         String host = ep.bareHost();
 
         if (BLOCKED_METADATA_HOSTNAMES.contains(host)) {
@@ -92,7 +121,11 @@ public class BrokerHostGuard {
         }
 
         try {
-            for (InetAddress addr : hostResolver.resolve(host)) {
+            InetAddress[] resolved = hostResolver.resolve(host);
+            if (resolved == null || resolved.length == 0) {
+                throw new UnknownHostException(host);
+            }
+            for (InetAddress addr : resolved) {
                 if (addr.isLinkLocalAddress() || isCloudMetadataAddress(addr)) {
                     throw new SecurityException("Target '" + host + "' resolves to blocked link-local/cloud metadata address.");
                 }
@@ -102,10 +135,19 @@ public class BrokerHostGuard {
                 if (addr.isMulticastAddress()) {
                     throw new SecurityException("Target '" + host + "' resolves to multicast address.");
                 }
+                if (blockLoopback && addr.isLoopbackAddress()) {
+                    throw new SecurityException("Target '" + host + "' resolves to loopback address (blocked by policy).");
+                }
+                if (blockPrivateNetworks && (addr.isSiteLocalAddress() || isUniqueLocalIpv6(addr))) {
+                    throw new SecurityException("Target '" + host + "' resolves to private network address (blocked by policy).");
+                }
             }
         } catch (UnknownHostException uhe) {
             if (host.contains(":") || NUMERIC_OR_HEX_HOST_PATTERN.matcher(host).matches()) {
                 throw new SecurityException("Target broker IP literal '" + host + "' is invalid.");
+            }
+            if (enforceDnsResolution) {
+                throw new SecurityException("Unable to resolve broker hostname '" + host + "'.");
             }
         }
     }
@@ -113,17 +155,66 @@ public class BrokerHostGuard {
     private static boolean isCloudMetadataAddress(InetAddress addr) {
         byte[] raw = addr.getAddress();
         if (raw.length == 4) {
-            return (raw[0] & 0xFF) == 100 && (raw[1] & 0xFF) == 100
-                    && (raw[2] & 0xFF) == 100 && (raw[3] & 0xFF) == 200;
+            return isBlockedIpv4Bytes(
+                    raw[0] & 0xFF,
+                    raw[1] & 0xFF,
+                    raw[2] & 0xFF,
+                    raw[3] & 0xFF);
         }
         if (raw.length == 16) {
-            return (raw[0] & 0xFF) == 0xFD && (raw[1] & 0xFF) == 0x00
+            // AWS IMDSv2 IPv6: fd00:ec2::254
+            boolean awsIpv6Imds = (raw[0] & 0xFF) == 0xFD && (raw[1] & 0xFF) == 0x00
                     && (raw[2] & 0xFF) == 0x0E && (raw[3] & 0xFF) == 0xC2
                     && raw[4] == 0 && raw[5] == 0 && raw[6] == 0 && raw[7] == 0
                     && raw[8] == 0 && raw[9] == 0 && raw[10] == 0 && raw[11] == 0
                     && raw[12] == 0 && raw[13] == 0 && (raw[14] & 0xFF) == 0x02 && (raw[15] & 0xFF) == 0x54;
+            if (awsIpv6Imds) {
+                return true;
+            }
+
+            // RFC 6052 Well-Known NAT64 prefix (64:ff9b::/96) or IPv4-compatible/mapped ::/96 & ::ffff:0:0/96
+            boolean nat64Prefix = (raw[0] & 0xFF) == 0x00 && (raw[1] & 0xFF) == 0x64
+                    && (raw[2] & 0xFF) == 0xFF && (raw[3] & 0xFF) == 0x9B
+                    && raw[4] == 0 && raw[5] == 0 && raw[6] == 0 && raw[7] == 0
+                    && raw[8] == 0 && raw[9] == 0 && raw[10] == 0 && raw[11] == 0;
+
+            boolean zero96Prefix = raw[0] == 0 && raw[1] == 0 && raw[2] == 0 && raw[3] == 0
+                    && raw[4] == 0 && raw[5] == 0 && raw[6] == 0 && raw[7] == 0
+                    && raw[8] == 0 && raw[9] == 0
+                    && ((raw[10] == 0 && raw[11] == 0)
+                        || ((raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF));
+
+            if (nat64Prefix || zero96Prefix) {
+                return isBlockedIpv4Bytes(
+                        raw[12] & 0xFF,
+                        raw[13] & 0xFF,
+                        raw[14] & 0xFF,
+                        raw[15] & 0xFF);
+            }
         }
         return false;
+    }
+
+    private static boolean isBlockedIpv4Bytes(int b0, int b1, int b2, int b3) {
+        // Link-local & AWS/GCP/Azure IMDS: 169.254.0.0/16
+        if (b0 == 169 && b1 == 254) {
+            return true;
+        }
+        // Alibaba Cloud IMDS: 100.100.100.200
+        if (b0 == 100 && b1 == 100 && b2 == 100 && b3 == 200) {
+            return true;
+        }
+        // Azure WireServer / Fabric Host: 168.63.129.16
+        if (b0 == 168 && b1 == 63 && b2 == 129 && b3 == 16) {
+            return true;
+        }
+        // Oracle Cloud Infrastructure (OCI) IMDS: 192.0.0.192
+        return b0 == 192 && b1 == 0 && b2 == 0 && b3 == 192;
+    }
+
+    private static boolean isUniqueLocalIpv6(InetAddress addr) {
+        byte[] raw = addr.getAddress();
+        return raw.length == 16 && ((raw[0] & 0xFE) == 0xFC);
     }
 
     private static List<ParsedEndpoint> parseAllEndpoints(String uri) {
@@ -250,10 +341,10 @@ public class BrokerHostGuard {
 
     /**
      * Validates a saved Broker Profile's primary URL and optional HA/failover node list
-     * before persisting to settings.json.
+     * before persisting to benchmarker-config.json.
      */
     public void validateBrokerProfile(String brokerUrl, String additionalNodes, String customParams) {
-        validateEffectiveUri(brokerUrl);
+        validateUriInternal(brokerUrl, false);
 
         if (additionalNodes != null && !additionalNodes.isBlank()) {
             for (String rawNode : additionalNodes.split("[,;\\r\\n]+")) {
@@ -262,7 +353,7 @@ public class BrokerHostGuard {
                     continue;
                 }
                 String candidate = node.contains("://") ? node : "tcp://" + node;
-                validateEffectiveUri(candidate);
+                validateUriInternal(candidate, false);
             }
         }
 

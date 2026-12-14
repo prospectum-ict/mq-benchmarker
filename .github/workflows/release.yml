@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing Git tag or ref to build and scan (e.g. v0.7.0)'
+        description: 'Existing Git tag or ref to build and scan (e.g. v0.7.1)'
         required: true
-        default: 'v0.7.0'
+        default: 'v0.7.1'
 
 permissions:
   contents: write
@@ -19,11 +19,12 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
-  OCI_DESCRIPTION: Multi-protocol MQ capacity & HA/failover benchmarker with Stepped Benchmarks, run comparison, XSD XML envelopes, dynamic JMS headers, and a hardened rootless Distroless Web UI.
+  OCI_DESCRIPTION: Hardened real-world message broker benchmark tool for Apache Artemis, Red Hat AMQ & AMQP 1.0
 
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -47,13 +48,11 @@ jobs:
           echo "image_lower=${IMAGE_LOWER}" >> "$GITHUB_OUTPUT"
           if [[ "$VERSION" == *-* ]]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "tags=${IMAGE_LOWER}:${VERSION}" >> "$GITHUB_OUTPUT"
           else
             echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "tags=${IMAGE_LOWER}:${VERSION},${IMAGE_LOWER}:latest" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build container image locally for verification
+      - name: Build single candidate container image for verification
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -69,23 +68,31 @@ jobs:
           labels: |
             org.opencontainers.image.title=MQ Benchmarker
             org.opencontainers.image.description=${{ env.OCI_DESCRIPTION }}
-            org.opencontainers.image.vendor=Prospectum-ICT B.V.
+            org.opencontainers.image.url=https://mqbenchmarker.com
+            org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}#readme
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.vendor=Prospectum ICT B.V.
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
             org.opencontainers.image.licenses=Apache-2.0
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      - name: Run container hardening verification & extract CycloneDX SBOM
+      - name: Record verified local image ID, run hardening suite & extract CycloneDX SBOM
+        id: verify
         run: |
-          if [[ -f ./verify-hardening.sh ]]; then
-            chmod +x ./verify-hardening.sh
-            ./verify-hardening.sh "${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}"
-          fi
-          CID="$(docker create "${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}")"
-          docker cp "${CID}:/app/sbom.cdx.json" "mq-benchmarker-${{ steps.meta.outputs.version }}-sbom.cdx.json"
-          docker rm -f "${CID}" >/dev/null
+          IMAGE_VER="${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}"
+          VERIFIED_ID="$(docker image inspect --format='{{.Id}}' "${IMAGE_VER}")"
+          echo "image_id=${VERIFIED_ID}" >> "$GITHUB_OUTPUT"
 
-      - name: Scan image with Trivy (SARIF for Security tab)
+          chmod +x ./verify-hardening.sh
+          ./verify-hardening.sh "${IMAGE_VER}"
+
+          SBOM_FILE="mq-benchmarker-${{ steps.meta.outputs.version }}-sbom.cdx.json"
+          CID="$(docker create "${IMAGE_VER}")"
+          docker cp "${CID}:/app/sbom.cdx.json" "${SBOM_FILE}"
+          docker rm -f "${CID}" >/dev/null
+          sha256sum "${SBOM_FILE}" > "${SBOM_FILE}.sha256"
+
+      - name: Scan image with Trivy (SARIF for GitHub Security tab)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}
@@ -105,7 +112,7 @@ jobs:
           ref: refs/heads/main
           sha: ${{ steps.meta.outputs.sha }}
 
-      - name: Generate vulnerability table for Job Summary
+      - name: Enforce Trivy release gate (fail on CRITICAL or HIGH CVEs)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}
@@ -113,14 +120,14 @@ jobs:
           output: 'trivy-summary.txt'
           vuln-type: 'os,library'
           ignore-unfixed: true
-          severity: 'CRITICAL,HIGH,MEDIUM'
-          exit-code: '0'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
 
       - name: Publish Trivy summary to Actions overview
         if: always() && hashFiles('trivy-summary.txt') != ''
         run: |
           {
-            echo "### Container Vulnerability Scan (${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }})"
+            echo "### Container Vulnerability Gate (${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }})"
             echo '```text'
             cat trivy-summary.txt
             echo '```'
@@ -133,24 +140,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push verified container image to GHCR
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          provenance: mode=max
-          build-args: |
-            SKIP_TESTS=false
-          cache-from: type=gha
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: |
-            org.opencontainers.image.title=MQ Benchmarker
-            org.opencontainers.image.description=${{ env.OCI_DESCRIPTION }}
-            org.opencontainers.image.vendor=Prospectum-ICT B.V.
-            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
-            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
-            org.opencontainers.image.licenses=Apache-2.0
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+      - name: Push exact verified container image to GHCR (no rebuild)
+        id: push_exact
+        run: |
+          IMAGE_VER="${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}"
+          CURRENT_ID="$(docker image inspect --format='{{.Id}}' "${IMAGE_VER}")"
+          if [[ "${CURRENT_ID}" != "${{ steps.verify.outputs.image_id }}" ]]; then
+            echo "ERROR: Local image ID changed after verification (${CURRENT_ID} != ${{ steps.verify.outputs.image_id }})"
+            exit 1
+          fi
+
+          docker push "${IMAGE_VER}"
+          if [[ "${{ steps.meta.outputs.is_prerelease }}" != "true" ]]; then
+            IMAGE_LATEST="${{ steps.meta.outputs.image_lower }}:latest"
+            docker tag "${IMAGE_VER}" "${IMAGE_LATEST}"
+            docker push "${IMAGE_LATEST}"
+          fi
+
+          REPO_DIGEST="$(docker image inspect --format='{{index .RepoDigests 0}}' "${IMAGE_VER}")"
+          echo "Published verified image digest: ${REPO_DIGEST}"
+          echo "- **Published Digest:** \`${REPO_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
@@ -161,3 +170,4 @@ jobs:
           generate_release_notes: true
           files: |
             mq-benchmarker-${{ steps.meta.outputs.version }}-sbom.cdx.json
+            mq-benchmarker-${{ steps.meta.outputs.version }}-sbom.cdx.json.sha256

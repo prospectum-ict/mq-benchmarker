@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -38,38 +38,53 @@ public class SecurityAuditLogger {
     private static final int MAX_FIELD_LEN = 512;
 
     private final boolean securityEnabled;
-    private final String configuredPassword;
+    private final LoginRateLimiter loginRateLimiter;
 
     public SecurityAuditLogger(
             @Value("${app.security.enabled:true}") boolean securityEnabled,
-            @Value("${app.security.password:benchmark}") String configuredPassword) {
+            LoginRateLimiter loginRateLimiter) {
         this.securityEnabled = securityEnabled;
-        this.configuredPassword = configuredPassword;
+        this.loginRateLimiter = loginRateLimiter;
     }
 
     @PostConstruct
     void verifyStartupPosture() {
-        String ts = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         if (!securityEnabled) {
-            auditLog.warn("{\"timestamp\":\"{}\",\"event\":\"UI_AUTH_DISABLED\",\"outcome\":\"WARNING\","
-                    + "\"detail\":\"UI authentication is disabled (SECURITY_ENABLED=false).\"}", ts);
-        } else if ("benchmark".equals(configuredPassword) || configuredPassword.length() < 12) {
-            auditLog.warn("{\"timestamp\":\"{}\",\"event\":\"WEAK_DEFAULT_CREDENTIALS\",\"outcome\":\"WARNING\","
-                    + "\"detail\":\"Default or short admin password active; set APP_SECURITY_PASSWORD in shared environments.\"}", ts);
+            logStartupPostureEvent("UI_AUTH_DISABLED", "WARNING",
+                    "UI authentication is disabled (APP_SECURITY_ENABLED=false).");
         }
+    }
+
+    public void logStartupPostureEvent(String event, String outcome, String detail) {
+        String ts = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
+        auditLog.warn("{\"timestamp\":\"{}\",\"event\":\"{}\",\"outcome\":\"{}\",\"detail\":\"{}\"}",
+                ts, escapeJson(event), escapeJson(outcome), escapeJson(detail));
+    }
+
+    public void logRateLimitedLogin(String clientIp, long retryAfterSeconds) {
+        writeAuditRecord("UI_LOGIN", "throttled", clientIp, "web-ui",
+                "RATE_LIMITED:retry_after_" + retryAfterSeconds + "s");
     }
 
     @EventListener
     public void onAuthenticationSuccess(AuthenticationSuccessEvent event) {
         Authentication auth = event.getAuthentication();
-        writeAuditRecord("UI_LOGIN", auth.getName(), extractIp(auth), "web-ui", "SUCCESS");
+        String ip = extractIp(auth);
+        if (loginRateLimiter != null) {
+            loginRateLimiter.clearFailures(ip);
+        }
+        writeAuditRecord("UI_LOGIN", auth.getName(), ip, "web-ui", "SUCCESS");
     }
 
     @EventListener
     public void onAuthenticationFailure(AbstractAuthenticationFailureEvent event) {
         Authentication auth = event.getAuthentication();
         String user = (auth != null && auth.getName() != null) ? auth.getName() : "unknown";
-        writeAuditRecord("UI_LOGIN", user, extractIp(auth), "web-ui",
+        String ip = extractIp(auth);
+        if (loginRateLimiter != null) {
+            loginRateLimiter.recordFailure(ip);
+        }
+        writeAuditRecord("UI_LOGIN", user, ip, "web-ui",
                 "FAILURE:" + event.getException().getClass().getSimpleName());
     }
 

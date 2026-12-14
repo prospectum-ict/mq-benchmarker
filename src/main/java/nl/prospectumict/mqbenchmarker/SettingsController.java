@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,7 +19,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import nl.prospectumict.mqbenchmarker.security.BrokerHostGuard;
 import nl.prospectumict.mqbenchmarker.security.SecurityAuditLogger;
 import nl.prospectumict.mqbenchmarker.uri.ConnectionUriBuilder;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -41,13 +40,6 @@ public class SettingsController {
     private final BrokerHostGuard brokerHostGuard;
     private final SecurityAuditLogger auditLogger;
 
-    /** Retained for standalone unit tests without security mocks. */
-    public SettingsController(ConfigStorageService storageService) {
-        this(storageService, new BrokerHostGuard(),
-                new SecurityAuditLogger(true, "unit-test-placeholder-secret"));
-    }
-
-    @Autowired
     public SettingsController(
             ConfigStorageService storageService,
             BrokerHostGuard brokerHostGuard,
@@ -63,7 +55,7 @@ public class SettingsController {
     }
 
     @PostMapping("/auth-profiles")
-    public ResponseEntity<?> saveAuthProfile(
+    public ResponseEntity<Object> saveAuthProfile(
             @RequestBody Map<String, Object> payload,
             HttpServletRequest request) {
 
@@ -78,6 +70,10 @@ public class SettingsController {
             auditLogger.logEvent("AUTH_PROFILE_SAVE", request, auditTarget,
                     id.isEmpty() ? "CREATED" : "UPDATED");
             return ResponseEntity.ok(savedState);
+        } catch (ConfigurationCorruptException cce) {
+            String reason = Objects.requireNonNullElse(cce.getMessage(), "Configuration is locked.");
+            auditLogger.logEvent("AUTH_PROFILE_SAVE", request, auditTarget, "REJECTED:" + reason);
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", reason));
         } catch (IllegalArgumentException e) {
             String reason = Objects.requireNonNullElse(e.getMessage(), "Invalid Auth Profile.");
             auditLogger.logEvent("AUTH_PROFILE_SAVE", request, auditTarget, "REJECTED:" + reason);
@@ -86,7 +82,7 @@ public class SettingsController {
     }
 
     @DeleteMapping("/auth-profiles/{id}")
-    public ResponseEntity<?> deleteAuthProfile(
+    public ResponseEntity<Object> deleteAuthProfile(
             @PathVariable("id") String id,
             HttpServletRequest request) {
 
@@ -101,7 +97,7 @@ public class SettingsController {
     }
 
     @PostMapping("/broker-profiles")
-    public ResponseEntity<?> saveBrokerProfile(
+    public ResponseEntity<Object> saveBrokerProfile(
             @RequestBody Map<String, Object> payload,
             HttpServletRequest request) {
 
@@ -120,6 +116,10 @@ public class SettingsController {
             auditLogger.logEvent("BROKER_PROFILE_SAVE", request, auditTarget,
                     id.isEmpty() ? "CREATED" : "UPDATED");
             return ResponseEntity.ok(savedState);
+        } catch (ConfigurationCorruptException cce) {
+            String reason = Objects.requireNonNullElse(cce.getMessage(), "Configuration is locked.");
+            auditLogger.logEvent("BROKER_PROFILE_SAVE", request, auditTarget, "REJECTED:" + reason);
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", reason));
         } catch (SecurityException secEx) {
             String reason = Objects.requireNonNullElse(secEx.getMessage(), "Blocked broker URI.");
             auditLogger.logEvent("BROKER_PROFILE_SAVE", request, auditTarget, "BLOCKED:" + reason);

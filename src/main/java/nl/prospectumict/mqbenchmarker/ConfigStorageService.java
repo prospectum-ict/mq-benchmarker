@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,12 +26,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +42,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 @Service
 public class ConfigStorageService {
@@ -82,6 +85,9 @@ public class ConfigStorageService {
     private final SecretCryptoService cryptoService;
     private final Path dataDir;
     private final Path configFile;
+
+    private boolean corruptLockActive = false;
+    private Path lastCorruptBackupPath = null;
 
     public ConfigStorageService(
             ObjectMapper mapper,
@@ -434,50 +440,144 @@ public class ConfigStorageService {
         if ("REDHAT_AMQ".equalsIgnoreCase(runtimeConfig.get("brokerType"))) {
             runtimeConfig.put("brokerType", "ARTEMIS");
         }
-        ConfigEntry stored = loadOrInitInternal();
-        String brokerProfileId = runtimeConfig.remove("brokerProfileId");
-        String authProfileId = runtimeConfig.remove("authProfileId");
+
+        String brokerProfileId = str(runtimeConfig.remove("brokerProfileId")).trim();
+        String requestedAuthProfileId = str(runtimeConfig.remove("authProfileId")).trim();
         String explicitUriEnabled = runtimeConfig.remove("uriTuningEnabled");
         boolean allowSavedUriTuning = !"false".equalsIgnoreCase(explicitUriEnabled);
+        boolean hasInlinePassword = !str(runtimeConfig.get("password")).isEmpty();
 
-        ConfigEntry broker = (brokerProfileId != null && !brokerProfileId.isBlank())
-                ? findById(toEntryList(stored.get("brokerProfiles")), brokerProfileId)
-                : null;
-
-        if (broker != null) {
-            runtimeConfig.putIfAbsent("brokerProfileName", str(broker.get("name")));
-            runtimeConfig.putIfAbsent("brokerType", strOrDefault(broker.get("brokerType"), "ARTEMIS"));
-            if (authProfileId == null || authProfileId.isBlank()) {
-                authProfileId = str(broker.get("authProfileId"));
+        if (brokerProfileId.isEmpty()) {
+            if (!requestedAuthProfileId.isEmpty() && !hasInlinePassword) {
+                throw new IllegalArgumentException(
+                        "Stored Auth Profiles can only be used with a saved Broker Profile. "
+                                + "Save the Broker Profile in Settings first, or provide explicit credentials.");
             }
-            if (allowSavedUriTuning && broker.get("uriTuning") instanceof Map<?, ?> savedTuning) {
-                boolean savedEnabled = !"false".equalsIgnoreCase(str(savedTuning.get("enabled")));
-                if (savedEnabled) {
-                    for (String key : URI_TUNING_KEYS) {
-                        if ("enabled".equals(key)) {
-                            continue;
-                        }
-                        String savedVal = str(savedTuning.get(key)).trim();
-                        if (!savedVal.isEmpty() && !runtimeConfig.containsKey(key)) {
-                            runtimeConfig.put(key, savedVal);
-                        }
+            return;
+        }
+
+        ConfigEntry stored = loadOrInitInternal();
+        ConfigEntry broker = findById(toEntryList(stored.get("brokerProfiles")), brokerProfileId);
+        if (broker == null) {
+            throw new IllegalArgumentException("Unknown Broker Profile ID: " + brokerProfileId);
+        }
+
+        String savedBrokerName = str(broker.get("name"));
+        String savedBrokerUrl = str(broker.get("brokerUrl")).trim();
+        String savedProtocol = strOrDefault(broker.get("protocol"), "CORE").trim().toUpperCase(Locale.ROOT);
+        String boundAuthProfileId = str(broker.get("authProfileId")).trim();
+        Map<?, ?> savedTuning = (broker.get("uriTuning") instanceof Map<?, ?> m) ? m : Map.of();
+
+        if (!requestedAuthProfileId.isEmpty()
+                && !requestedAuthProfileId.equals(boundAuthProfileId)
+                && !hasInlinePassword) {
+            throw new IllegalArgumentException(
+                    "Auth Profile '" + requestedAuthProfileId + "' is not linked to Broker Profile '"
+                            + savedBrokerName + "'. Update the Broker Profile in Settings first.");
+        }
+
+        boolean usesStoredAuth = !hasInlinePassword && !boundAuthProfileId.isEmpty();
+
+        if (usesStoredAuth) {
+            String requestedUrl = str(runtimeConfig.get("brokerUrl")).trim();
+            if (!requestedUrl.isEmpty() && !requestedUrl.equals(savedBrokerUrl)) {
+                throw new IllegalArgumentException(
+                        "Broker URL does not match saved Broker Profile '" + savedBrokerName
+                                + "'. Save the updated URL in Settings before using stored credentials.");
+            }
+
+            String requestedProtocol = str(runtimeConfig.get("protocol")).trim();
+            if (!requestedProtocol.isEmpty() && !requestedProtocol.equalsIgnoreCase(savedProtocol)) {
+                throw new IllegalArgumentException(
+                        "Protocol does not match saved Broker Profile '" + savedBrokerName
+                                + "'. Save the updated protocol in Settings before using stored credentials.");
+            }
+
+            String savedNodes = normalizeNodeList(str(savedTuning.get("additionalNodes")));
+            if (runtimeConfig.containsKey("additionalNodes")) {
+                String requestedNodes = normalizeNodeList(runtimeConfig.get("additionalNodes"));
+                if (!requestedNodes.isEmpty() && !requestedNodes.equals(savedNodes)) {
+                    throw new IllegalArgumentException(
+                            "Additional HA/failover nodes cannot be overridden ad-hoc when using stored credentials. "
+                                    + "Update Broker Profile '" + savedBrokerName + "' in Settings.");
+                }
+            }
+
+            if (usesTlsEndpoint(savedBrokerUrl, str(savedTuning.get("additionalNodes")))) {
+                boolean savedVerifyDisabled = "false".equalsIgnoreCase(str(savedTuning.get("verifyHost")).trim());
+                boolean requestedVerifyDisabled = "false".equalsIgnoreCase(str(runtimeConfig.get("verifyHost")).trim());
+                if (requestedVerifyDisabled && !savedVerifyDisabled) {
+                    throw new IllegalArgumentException(
+                            "TLS hostname verification cannot be disabled ad-hoc when using stored credentials.");
+                }
+                String reqCustom = str(runtimeConfig.get("customParams")).toLowerCase(Locale.ROOT);
+                String savedCustom = str(savedTuning.get("customParams")).toLowerCase(Locale.ROOT);
+                if (!reqCustom.equals(savedCustom)
+                        && (reqCustom.contains("verifyhost=false") || reqCustom.contains("trustall=true"))) {
+                    throw new IllegalArgumentException(
+                            "TLS verification flags in custom parameters cannot be downgraded ad-hoc when using stored credentials.");
+                }
+            }
+        }
+
+        if (usesStoredAuth || str(runtimeConfig.get("brokerUrl")).isBlank()) {
+            runtimeConfig.put("brokerUrl", savedBrokerUrl);
+        }
+        if (usesStoredAuth || str(runtimeConfig.get("protocol")).isBlank()) {
+            runtimeConfig.put("protocol", savedProtocol);
+        }
+        runtimeConfig.putIfAbsent("brokerProfileName", savedBrokerName);
+        runtimeConfig.putIfAbsent("brokerType", strOrDefault(broker.get("brokerType"), "ARTEMIS"));
+        runtimeConfig.putIfAbsent("queuePattern", strOrDefault(broker.get("queuePattern"), "benchmark.q.{n}"));
+        runtimeConfig.putIfAbsent("replyQueuePattern", strOrDefault(broker.get("replyQueuePattern"), "benchmark.q.{n}.REPLY"));
+
+        if (allowSavedUriTuning && !savedTuning.isEmpty()) {
+            boolean savedEnabled = !"false".equalsIgnoreCase(str(savedTuning.get("enabled")));
+            if (savedEnabled) {
+                for (String key : URI_TUNING_KEYS) {
+                    if ("enabled".equals(key)) {
+                        continue;
+                    }
+                    String savedVal = str(savedTuning.get(key)).trim();
+                    if (!savedVal.isEmpty() && !runtimeConfig.containsKey(key)) {
+                        runtimeConfig.put(key, savedVal);
                     }
                 }
             }
         }
 
-        if (authProfileId != null && !authProfileId.isBlank()) {
-            ConfigEntry auth = findById(toEntryList(stored.get("authProfiles")), authProfileId);
-            if (auth != null) {
-                if (str(runtimeConfig.get("username")).isBlank()) {
-                    runtimeConfig.put("username", str(auth.get("username")));
-                }
-                if (str(runtimeConfig.get("password")).isEmpty()) {
-                    String decrypted = cryptoService.decrypt(str(auth.get("encryptedPassword")));
-                    runtimeConfig.put("password", decrypted);
-                }
+        if (usesStoredAuth) {
+            ConfigEntry auth = findById(toEntryList(stored.get("authProfiles")), boundAuthProfileId);
+            if (auth == null) {
+                throw new IllegalArgumentException(
+                        "Linked Auth Profile '" + boundAuthProfileId + "' no longer exists.");
+            }
+            if (str(runtimeConfig.get("username")).isBlank()) {
+                runtimeConfig.put("username", str(auth.get("username")));
+            }
+            String decrypted = cryptoService.decrypt(str(auth.get("encryptedPassword")));
+            runtimeConfig.put("password", decrypted);
+        }
+    }
+
+    private static String normalizeNodeList(String rawNodes) {
+        if (rawNodes == null || rawNodes.isBlank()) {
+            return "";
+        }
+        List<String> parts = new ArrayList<>();
+        for (String token : rawNodes.split("[,;\\r\\n]+")) {
+            String trimmed = token.trim();
+            if (!trimmed.isEmpty()) {
+                parts.add(trimmed);
             }
         }
+        return String.join(",", parts);
+    }
+
+    private static boolean usesTlsEndpoint(String primaryUrl, String additionalNodes) {
+        String combined = (primaryUrl + "," + (additionalNodes != null ? additionalNodes : ""))
+                .toLowerCase(Locale.ROOT);
+        return combined.contains("ssl://") || combined.contains("amqps://");
     }
 
     private List<ConfigEntry> getOrSeedTestSets(ConfigEntry stored) {
@@ -550,12 +650,20 @@ public class ConfigStorageService {
 
     private ConfigEntry loadOrInitInternal() {
         if (!Files.exists(configFile)) {
+            corruptLockActive = false;
+            lastCorruptBackupPath = null;
             ConfigEntry defaults = buildDefaultConfig();
             persistAtomically(defaults);
             return defaults;
         }
         try {
             Map<?, ?> parsed = mapper.readValue(configFile.toFile(), LinkedHashMap.class);
+            if (parsed == null) {
+                throw new IOException("Parsed configuration root is null");
+            }
+            corruptLockActive = false;
+            lastCorruptBackupPath = null;
+
             ConfigEntry raw = new ConfigEntry();
             parsed.forEach((k, v) -> raw.put(String.valueOf(k), v));
             if (!raw.containsKey("brokerProfiles") && raw.containsKey("servers")) {
@@ -564,9 +672,51 @@ public class ConfigStorageService {
                 return migrated;
             }
             return raw;
+        } catch (ConfigurationCorruptException cce) {
+            throw cce;
         } catch (Exception e) {
-            log.error("Failed to read {}, falling back to defaults: {}", configFile, e.getMessage());
-            return buildDefaultConfig();
+            Path backup = quarantineCorruptConfigCopy();
+            corruptLockActive = true;
+            String backupInfo = backup != null
+                    ? "Forensic backup saved to '" + backup.getFileName() + "'."
+                    : "Original file left untouched on disk.";
+            log.error("Refusing to overwrite unreadable configuration {}: {} ({})",
+                    configFile, e.getMessage(), backupInfo);
+            throw new ConfigurationCorruptException(
+                    "Configuration file '" + configFile.getFileName() + "' is unreadable or corrupt. "
+                            + backupInfo + " All writes are locked to prevent data loss until the JSON file is repaired.",
+                    e);
+        }
+    }
+
+    private Path quarantineCorruptConfigCopy() {
+        try {
+            if (lastCorruptBackupPath != null
+                    && Files.isRegularFile(lastCorruptBackupPath)
+                    && Files.mismatch(configFile, lastCorruptBackupPath) == -1L) {
+                return lastCorruptBackupPath;
+            }
+            if (Files.isDirectory(dataDir)) {
+                try (Stream<Path> files = Files.list(dataDir)) {
+                    for (Path candidate : files.toList()) {
+                        String fileName = candidate.getFileName().toString();
+                        if (fileName.startsWith("benchmarker-config.json.corrupt-")
+                                && Files.isRegularFile(candidate)
+                                && Files.mismatch(configFile, candidate) == -1L) {
+                            lastCorruptBackupPath = candidate;
+                            return candidate;
+                        }
+                    }
+                }
+            }
+            Path backup = dataDir.resolve("benchmarker-config.json.corrupt-" + Instant.now().getEpochSecond());
+            Files.copy(configFile, backup, StandardCopyOption.REPLACE_EXISTING);
+            restrictPermissionsIfPosix(backup);
+            lastCorruptBackupPath = backup;
+            return backup;
+        } catch (Exception copyEx) {
+            log.error("Unable to create forensic backup copy of {}: {}", configFile, copyEx.getMessage());
+            return null;
         }
     }
 
@@ -662,6 +812,10 @@ public class ConfigStorageService {
     }
 
     private void persistAtomically(Map<String, Object> data) {
+        if (corruptLockActive) {
+            throw new ConfigurationCorruptException(
+                    "Refusing to overwrite corrupt benchmarker-config.json while write lock is active.");
+        }
         try {
             Files.createDirectories(dataDir);
             Path tmpFile = dataDir.resolve("benchmarker-config.json.tmp");

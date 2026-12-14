@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Copyright 2026 Prospectum-ICT B.V.
+# Copyright 2026 Prospectum ICT B.V.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ IMAGE_TAG="${1:-}"
 PORT="${VERIFY_PORT:-18080}"
 BASE_URL="http://127.0.0.1:${PORT}"
 CONTAINER_NAME="mq-bench-verify-$$"
+WEAK_CONTAINER_NAME="mq-bench-weak-$$"
 
 # Relative temp directory ensures identical paths across Linux, macOS, and Windows Git Bash (MSYS2)
 TMP_DIR=".verify-tmp-$$"
@@ -35,6 +36,7 @@ FAIL_COUNT=0
 
 cleanup() {
     "$CONTAINER_CLI" rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+    "$CONTAINER_CLI" rm -f "$WEAK_CONTAINER_NAME" >/dev/null 2>&1 || true
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -58,10 +60,44 @@ extract_csrf() {
 }
 
 if [[ -z "$IMAGE_TAG" ]]; then
-    IMAGE_TAG="mq-benchmarker:0.7.0-verify"
+    IMAGE_TAG="mq-benchmarker:0.7.1-verify"
     echo "==> 0. Building container image (${IMAGE_TAG})..."
     "$CONTAINER_CLI" build -t "$IMAGE_TAG" .
 fi
+
+echo "==> 0b. Verifying fail-fast startup rejection on default credentials..."
+MSYS_NO_PATHCONV=1 "$CONTAINER_CLI" run -d \
+    --name "$WEAK_CONTAINER_NAME" \
+    --read-only \
+    --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+    --cap-drop=ALL \
+    --security-opt=no-new-privileges:true \
+    "$IMAGE_TAG" >/dev/null
+
+WEAK_EXITED=false
+WEAK_STATUS="unknown"
+for _ in {1..45}; do
+    WEAK_STATUS="$("$CONTAINER_CLI" inspect -f '{{.State.Status}}' "$WEAK_CONTAINER_NAME" 2>/dev/null || echo "missing")"
+    if [[ "$WEAK_STATUS" == "exited" || "$WEAK_STATUS" == "dead" ]]; then
+        WEAK_EXITED=true
+        break
+    fi
+    sleep 1
+done
+
+WEAK_EXIT_CODE="$("$CONTAINER_CLI" inspect -f '{{.State.ExitCode}}' "$WEAK_CONTAINER_NAME" 2>/dev/null || echo "0")"
+# Capture full logs into a variable first to prevent SIGPIPE (exit 141) under 'set -o pipefail'
+WEAK_LOGS="$("$CONTAINER_CLI" logs "$WEAK_CONTAINER_NAME" 2>&1 || true)"
+
+if [[ "$WEAK_EXITED" == "true" && "$WEAK_EXIT_CODE" != "0" ]] && grep -Fq "WEAK_DEFAULT_CREDENTIALS" <<<"$WEAK_LOGS"; then
+    pass "Container refuses to start with default admin password (exit=${WEAK_EXIT_CODE}) unless APP_ALLOW_INSECURE_DEFAULTS=true"
+else
+    fail "Container did not fail-fast when started with default admin password (status=${WEAK_STATUS}, exit=${WEAK_EXIT_CODE})"
+    echo "---- Diagnostic logs from ${WEAK_CONTAINER_NAME} ----"
+    echo "$WEAK_LOGS"
+    echo "-----------------------------------------------------"
+fi
+"$CONTAINER_CLI" rm -f "$WEAK_CONTAINER_NAME" >/dev/null 2>&1 || true
 
 echo "==> 1. Starting hardened read-only container on ${BASE_URL}..."
 MSYS_NO_PATHCONV=1 "$CONTAINER_CLI" run -d \
@@ -74,7 +110,6 @@ MSYS_NO_PATHCONV=1 "$CONTAINER_CLI" run -d \
     -e APP_SECURITY_USERNAME="$ADMIN_USER" \
     -e APP_SECURITY_PASSWORD="$ADMIN_PASS" \
     -e APP_MASTER_KEY="verify-master-key-32-bytes-minimum!!" \
-    -e FORWARDED_HEADERS_STRATEGY="none" \
     "$IMAGE_TAG" >/dev/null
 
 echo -n "    Waiting for /actuator/health "
@@ -103,13 +138,13 @@ else
 fi
 
 INSPECT_JSON="$("$CONTAINER_CLI" inspect "$CONTAINER_NAME")"
-if echo "$INSPECT_JSON" | grep -q '"65532:65532"'; then
+if grep -Fq '"65532:65532"' <<<"$INSPECT_JSON"; then
     pass "Container runs explicitly as non-root UID:GID 65532:65532"
 else
     fail "UID:GID 65532:65532 not found in container configuration"
 fi
 
-if echo "$INSPECT_JSON" | grep -q '"ReadonlyRootfs": true'; then
+if grep -Fq '"ReadonlyRootfs": true' <<<"$INSPECT_JSON"; then
     pass "Application starts cleanly with ReadonlyRootfs=true"
 else
     fail "ReadonlyRootfs is not enabled"
@@ -124,7 +159,7 @@ fi
 
 echo "==> 3. Verifying Actuator exposure & information leakage prevention..."
 HEALTH_BODY="$(curl -s "${BASE_URL}/actuator/health")"
-if echo "$HEALTH_BODY" | grep -q '"UP"' && ! echo "$HEALTH_BODY" | grep -qiE 'diskSpace|components'; then
+if grep -Fq '"UP"' <<<"$HEALTH_BODY" && ! grep -qiE 'diskSpace|components' <<<"$HEALTH_BODY"; then
     pass "/actuator/health reports UP without leaking internal component details (${HEALTH_BODY})"
 else
     fail "/actuator/health leaks internal details: ${HEALTH_BODY}"
@@ -143,7 +178,7 @@ HEADERS="$(curl -sI "${BASE_URL}/login.html" | tr -d '\r')"
 check_header() {
     local label="$1"
     local pattern="$2"
-    if echo "$HEADERS" | grep -qiE "$pattern"; then
+    if grep -qiE "$pattern" <<<"$HEADERS"; then
         pass "Header present: ${label}"
     else
         fail "Header missing or mismatched: ${label}"
@@ -158,7 +193,7 @@ check_header "Permissions-Policy" "^Permissions-Policy:.*camera=\(\)"
 check_header "Cross-Origin-Opener-Policy: same-origin" "^Cross-Origin-Opener-Policy: same-origin$"
 check_header "Cross-Origin-Resource-Policy: same-origin" "^Cross-Origin-Resource-Policy: same-origin$"
 
-echo "==> 5. Verifying Authentication & CSRF protection..."
+echo "==> 5. Verifying Authentication, CSRF & Locked Driver Plugin API..."
 UNAUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${BASE_URL}/api/settings")"
 if [[ "$UNAUTH_CODE" == "302" || "$UNAUTH_CODE" == "401" || "$UNAUTH_CODE" == "403" ]]; then
     pass "Unauthenticated access to /api/settings rejected (HTTP ${UNAUTH_CODE})"
@@ -215,7 +250,19 @@ else
     fail "POST without CSRF token was not blocked (HTTP ${NO_CSRF_CODE})"
 fi
 
-echo "==> 6. Verifying BrokerHostGuard (SSRF & transport scheme smuggling)..."
+DRIVER_LOCK_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+    -b "$COOKIES" -c "$COOKIES" \
+    -H "Content-Type: application/json" \
+    -H "X-XSRF-TOKEN: ${CSRF_TOKEN}" \
+    -d '{"enabled":false}' \
+    "${BASE_URL}/api/drivers/jms-artemis-core/toggle")"
+if [[ "$DRIVER_LOCK_CODE" == "409" ]]; then
+    pass "Driver plugin mutation locked by default (HTTP 409)"
+else
+    fail "Driver plugin mutation did not return HTTP 409 (got ${DRIVER_LOCK_CODE})"
+fi
+
+echo "==> 6. Verifying BrokerHostGuard & Stored Credential Binding..."
 assert_blocked_uri() {
     local label="$1"
     local endpoint="$2"
@@ -237,6 +284,12 @@ assert_blocked_uri() {
 assert_blocked_uri "Cloud IMDS IPv4 (169.254.169.254)" \
     "/api/benchmark/start" '{"brokerUrl":"tcp://169.254.169.254:80","protocol":"CORE"}'
 
+assert_blocked_uri "Azure WireServer IPv4 (168.63.129.16)" \
+    "/api/benchmark/start" '{"brokerUrl":"tcp://168.63.129.16:80","protocol":"CORE"}'
+
+assert_blocked_uri "Oracle Cloud IMDS IPv4 (192.0.0.192)" \
+    "/api/benchmark/start" '{"brokerUrl":"tcp://192.0.0.192:80","protocol":"CORE"}'
+
 assert_blocked_uri "Hex-obfuscated IMDS IP (0xa9fea9fe)" \
     "/api/benchmark/start" '{"brokerUrl":"tcp://0xa9fea9fe:80","protocol":"CORE"}'
 
@@ -245,6 +298,9 @@ assert_blocked_uri "In-VM transport (vm://0)" \
 
 assert_blocked_uri "Wildcard address (0.0.0.0)" \
     "/api/benchmark/start" '{"brokerUrl":"tcp://0.0.0.0:61616","protocol":"CORE"}'
+
+assert_blocked_uri "Unbound stored Auth Profile credential exfiltration" \
+    "/api/benchmark/start" '{"authProfileId":"auth-local-default","brokerUrl":"tcp://127.0.0.1:61616","protocol":"CORE"}'
 
 assert_blocked_uri "Composite failover HTTP smuggling in Broker Profile" \
     "/api/settings/broker-profiles" \

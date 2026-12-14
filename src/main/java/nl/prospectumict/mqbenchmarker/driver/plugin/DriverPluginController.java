@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,8 +16,9 @@
 package nl.prospectumict.mqbenchmarker.driver.plugin;
 
 import nl.prospectumict.mqbenchmarker.BenchmarkEngine;
-import nl.prospectumict.mqbenchmarker.driver.plugin.DriverCatalogModels.DriverStatusView;
+import nl.prospectumict.mqbenchmarker.BenchmarkEngine.EngineLifecycleState;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,7 +28,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.io.InputStream;
 import java.security.Principal;
@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @RestController
@@ -59,84 +60,121 @@ public class DriverPluginController {
     }
 
     @PostMapping("/{driverId}/install")
-    public DriverStatusView installFromMaven(@PathVariable String driverId, Principal principal) {
-        ensureEngineIdle();
+    public ResponseEntity<Object> installFromMaven(@PathVariable String driverId, Principal principal) {
+        ResponseEntity<Object> busy = checkEngineIdleOrConflict();
+        if (busy != null) {
+            return busy;
+        }
         try {
             String actor = principal != null ? principal.getName() : "admin";
-            return pluginManager.downloadAndActivate(driverId, actor);
+            return ResponseEntity.ok(pluginManager.downloadAndActivate(driverId, actor));
         } catch (SecurityException se) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, se.getMessage(), se);
+            return mapSecurityException(se);
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return badRequest(ex, "Invalid driver install request.");
         } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, e.getMessage(), e);
+            String reason = Objects.requireNonNullElse(e.getMessage(), "Artifact download failed.");
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", reason));
         }
     }
 
     @PostMapping("/{driverId}/upload")
-    public DriverStatusView uploadJar(
+    public ResponseEntity<Object> uploadJar(
             @PathVariable String driverId,
             @RequestParam("fileName") String expectedFileName,
             @RequestParam("file") MultipartFile file,
             Principal principal) {
-        ensureEngineIdle();
+        ResponseEntity<Object> busy = checkEngineIdleOrConflict();
+        if (busy != null) {
+            return busy;
+        }
         try (InputStream in = file.getInputStream()) {
             String actor = principal != null ? principal.getName() : "admin";
-            return pluginManager.uploadArtifactJar(driverId, expectedFileName, in, actor);
+            return ResponseEntity.ok(pluginManager.uploadArtifactJar(driverId, expectedFileName, in, actor));
         } catch (SecurityException se) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, se.getMessage(), se);
-        } catch (IllegalArgumentException iae) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, iae.getMessage(), iae);
+            return mapSecurityException(se);
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return badRequest(ex, "Invalid driver upload request.");
         } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage(), e);
+            String reason = Objects.requireNonNullElse(e.getMessage(), "Failed to store driver JAR.");
+            return ResponseEntity.internalServerError().body(Map.of("error", reason));
         }
     }
 
     @PostMapping("/{driverId}/toggle")
-    public DriverStatusView toggleEnabled(
+    public ResponseEntity<Object> toggleEnabled(
             @PathVariable String driverId,
             @RequestBody Map<String, Object> body) {
-        ensureEngineIdle();
+        ResponseEntity<Object> busy = checkEngineIdleOrConflict();
+        if (busy != null) {
+            return busy;
+        }
         boolean enabled = Boolean.parseBoolean(String.valueOf(body.getOrDefault("enabled", "true")));
         boolean markSetupDone = Boolean.parseBoolean(String.valueOf(body.getOrDefault("setupCompleted", "true")));
         try {
-            return pluginManager.setDriverEnabled(driverId, enabled, markSetupDone);
+            return ResponseEntity.ok(pluginManager.setDriverEnabled(driverId, enabled, markSetupDone));
         } catch (SecurityException se) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, se.getMessage(), se);
+            return mapSecurityException(se);
         } catch (IllegalStateException | IllegalArgumentException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage(), ex);
+            return badRequest(ex, "Unable to toggle driver state.");
         }
     }
 
     @PostMapping("/setup-complete")
-    public Map<String, Object> completeSetupWizard(@RequestBody Map<String, Object> body) {
-        ensureEngineIdle();
-        Set<String> enabledBuiltIns = new LinkedHashSet<>();
-        if (body.get("enabledBuiltInIds") instanceof List<?> list) {
-            list.forEach(item -> enabledBuiltIns.add(String.valueOf(item)));
+    public ResponseEntity<Object> completeSetupWizard(@RequestBody Map<String, Object> body) {
+        ResponseEntity<Object> busy = checkEngineIdleOrConflict();
+        if (busy != null) {
+            return busy;
         }
-        pluginManager.completeInitialSetup(enabledBuiltIns);
-        return getDriverCatalogState();
+        Set<String> enabledBuiltIns = new LinkedHashSet<>();
+        if (body != null && body.get("enabledBuiltInIds") instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    enabledBuiltIns.add(String.valueOf(item));
+                }
+            }
+        }
+        try {
+            pluginManager.completeInitialSetup(enabledBuiltIns);
+            return ResponseEntity.ok(getDriverCatalogState());
+        } catch (SecurityException se) {
+            return mapSecurityException(se);
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return badRequest(ex, "Unable to complete driver setup.");
+        }
     }
 
     @DeleteMapping("/{driverId}")
-    public DriverStatusView uninstallDriver(@PathVariable String driverId) {
-        ensureEngineIdle();
+    public ResponseEntity<Object> uninstallDriver(@PathVariable String driverId) {
+        ResponseEntity<Object> busy = checkEngineIdleOrConflict();
+        if (busy != null) {
+            return busy;
+        }
         try {
-            return pluginManager.uninstallDriver(driverId);
+            return ResponseEntity.ok(pluginManager.uninstallDriver(driverId));
         } catch (SecurityException se) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, se.getMessage(), se);
+            return mapSecurityException(se);
         } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+            return badRequest(e, "Unable to uninstall driver.");
         }
     }
 
-    private void ensureEngineIdle() {
-        Map<String, Object> stats = benchmarkEngine.getStats();
-        boolean busy = Boolean.TRUE.equals(stats.get("running"))
-                || Boolean.TRUE.equals(stats.get("purging"))
-                || Boolean.TRUE.equals(stats.get("stopping"));
-        if (busy) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Stop the active benchmark before modifying drivers.");
+    private ResponseEntity<Object> checkEngineIdleOrConflict() {
+        if (benchmarkEngine.getLifecycleState() != EngineLifecycleState.IDLE) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", "Stop the active benchmark before modifying drivers."));
         }
+        return null;
+    }
+
+    private ResponseEntity<Object> mapSecurityException(SecurityException se) {
+        String reason = Objects.requireNonNullElse(se.getMessage(), "Driver operation denied by security policy.");
+        HttpStatus status = pluginManager.isDriversLocked() ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST;
+        return ResponseEntity.status(status).body(Map.of("error", reason));
+    }
+
+    private static ResponseEntity<Object> badRequest(Exception ex, String fallback) {
+        String reason = Objects.requireNonNullElse(ex.getMessage(), fallback);
+        return ResponseEntity.badRequest().body(Map.of("error", reason));
     }
 }
