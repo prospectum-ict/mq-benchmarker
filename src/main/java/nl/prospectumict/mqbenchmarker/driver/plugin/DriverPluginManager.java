@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -73,6 +73,7 @@ import java.util.regex.Pattern;
 /**
  * Manages optional broker/protocol driver plugins stored under {@code /data/drivers/},
  * enforcing pinned SHA-256 verification and per-driver ClassLoader isolation.
+ * Locked by default in v0.7.x while BenchmarkEngine executes built-in drivers directly.
  */
 @Service
 public class DriverPluginManager {
@@ -99,14 +100,14 @@ public class DriverPluginManager {
     private final Map<String, LoadedPluginHandle> activePlugins = new ConcurrentHashMap<>();
     private final Map<String, String> lastLoadErrors = new ConcurrentHashMap<>();
 
-    private PersistedDriverState state;
+    private volatile PersistedDriverState state;
 
     public DriverPluginManager(
             ObjectMapper mapper,
             @Value("${app.config.dir:${CONFIG_DIR:./data}}") String configDir,
             @Value("${app.drivers.maven-base-url:${APP_MAVEN_MIRROR_URL:https://repo1.maven.org/maven2}}") String mavenBaseUrl,
             @Value("${app.drivers.allow-insecure-mirror:${APP_MAVEN_ALLOW_INSECURE:false}}") boolean allowInsecureMirror,
-            @Value("${app.drivers.locked:${APP_DRIVERS_LOCKED:false}}") boolean driversLocked,
+            @Value("${app.drivers.locked:${APP_DRIVERS_LOCKED:true}}") boolean driversLocked,
             @Value("${app.drivers.allow-unpinned-upload:${APP_DRIVERS_ALLOW_UNPINNED_UPLOAD:false}}") boolean allowUnpinnedUpload
     ) {
         this.mapper = mapper;
@@ -129,10 +130,12 @@ public class DriverPluginManager {
         loadCatalogFromClasspath();
         this.state = loadOrInitState();
 
-        for (CatalogDriverEntry entry : catalogById.values()) {
-            if (!entry.builtIn() && state.enabledDriverIds().contains(entry.id())) {
-                if (areAllArtifactsPresentOnDisk(entry)) {
-                    tryActivatePlugin(entry);
+        if (!driversLocked) {
+            for (CatalogDriverEntry entry : catalogById.values()) {
+                if (!entry.builtIn() && state.enabledDriverIds().contains(entry.id())) {
+                    if (areAllArtifactsPresentOnDisk(entry)) {
+                        tryActivatePlugin(entry);
+                    }
                 }
             }
         }
@@ -145,8 +148,23 @@ public class DriverPluginManager {
         }
     }
 
-    public boolean isSetupCompleted() {
+    public synchronized boolean isSetupCompleted() {
+        if (driversLocked || areAllCatalogEntriesBuiltIn()) {
+            return true;
+        }
         return state != null && state.setupCompleted();
+    }
+
+    private boolean areAllCatalogEntriesBuiltIn() {
+        if (catalogById.isEmpty()) {
+            return false;
+        }
+        for (CatalogDriverEntry entry : catalogById.values()) {
+            if (!entry.builtIn()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public boolean isDriversLocked() {
@@ -154,6 +172,10 @@ public class DriverPluginManager {
     }
 
     public synchronized boolean isDriverEnabled(String driverId) {
+        CatalogDriverEntry entry = catalogById.get(driverId);
+        if (driversLocked && entry != null) {
+            return entry.builtIn();
+        }
         if (state == null) {
             return true;
         }
@@ -164,6 +186,9 @@ public class DriverPluginManager {
     }
 
     public List<BenchmarkDriver> getActivePluginDrivers() {
+        if (driversLocked) {
+            return List.of();
+        }
         List<BenchmarkDriver> list = new ArrayList<>();
         for (Map.Entry<String, LoadedPluginHandle> entry : activePlugins.entrySet()) {
             if (isDriverEnabled(entry.getKey())) {
@@ -193,8 +218,12 @@ public class DriverPluginManager {
             }
 
             boolean installed = entry.builtIn() || allPresent;
-            boolean enabled = state.enabledDriverIds().contains(entry.id());
-            boolean active = entry.builtIn() ? enabled : (activePlugins.containsKey(entry.id()) && enabled);
+            boolean enabled = driversLocked
+                    ? entry.builtIn()
+                    : (state != null && state.enabledDriverIds().contains(entry.id()));
+            boolean active = entry.builtIn()
+                    ? enabled
+                    : (!driversLocked && activePlugins.containsKey(entry.id()) && enabled);
 
             views.add(new DriverStatusView(
                     entry.id(),
@@ -214,10 +243,6 @@ public class DriverPluginManager {
         return views;
     }
 
-    /**
-     * Downloads all required artifacts from Maven Central (or configured mirror),
-     * verifies pinned SHA-256 digests, and activates the plugin driver at runtime.
-     */
     public synchronized DriverStatusView downloadAndActivate(String driverId, String actorUsername) throws Exception {
         ensureMutable();
         CatalogDriverEntry entry = requireCatalogEntry(driverId);
@@ -264,10 +289,6 @@ public class DriverPluginManager {
         return getSingleStatus(entry.id());
     }
 
-    /**
-     * Handles offline / air-gapped JAR upload for a specific driver artifact,
-     * verifying its SHA-256 checksum before storing and activating it.
-     */
     public synchronized DriverStatusView uploadArtifactJar(
             String driverId,
             String fileName,
@@ -312,7 +333,6 @@ public class DriverPluginManager {
 
         upsertSingleAudit(entry.id(), audit);
 
-        // Automatically enable and activate once all required JAR artifacts are present
         if (areAllArtifactsPresentOnDisk(entry)) {
             setDriverEnabledInternal(entry.id(), true, state.setupCompleted());
             tryActivatePlugin(entry);
@@ -392,7 +412,6 @@ public class DriverPluginManager {
             try {
                 Files.deleteIfExists(dir);
             } catch (IOException ignored) {
-                // Keep directory if non-catalog files remain present
             }
         }
 
@@ -439,7 +458,6 @@ public class DriverPluginManager {
                 }
             }
 
-            // Validate that the downloaded/uploaded binary is a well-formed non-empty JAR archive
             try (JarFile jar = new JarFile(partFile.toFile(), true)) {
                 if (jar.size() == 0) {
                     throw new SecurityException("Uploaded JAR file is empty: " + artifact.fileName());
@@ -502,9 +520,6 @@ public class DriverPluginManager {
         }
     }
 
-    /**
-     * Re-verifies the SHA-256 checksum on disk on every container startup prior to loading bytecode.
-     */
     private void verifyExistingJarBeforeLoad(String driverId, CatalogArtifact art, Path jarPath) throws Exception {
         if (!Files.isRegularFile(jarPath)) {
             throw new IOException("Missing artifact file: " + jarPath.getFileName());
@@ -775,10 +790,6 @@ public class DriverPluginManager {
         }
     }
 
-    /**
-     * Binds the plugin's isolated ClassLoader as the Thread Context ClassLoader (TCCL) during all
-     * driver calls so vendor ServiceLoader, FactoryFinder, and TLS/SASL lookups resolve cleanly.
-     */
     private record ContextClassLoaderBenchmarkDriver(
             BenchmarkDriver delegate,
             ClassLoader pluginLoader

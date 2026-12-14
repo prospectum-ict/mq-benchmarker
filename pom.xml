@@ -13,14 +13,14 @@
 
     <groupId>nl.prospectumict</groupId>
     <artifactId>mq-benchmarker</artifactId>
-    <version>0.7.0</version>
+    <version>0.7.1</version>
     <name>MQ Benchmarker</name>
     <description>Multi-protocol MQ capacity and HA/failover benchmarker with Stepped Benchmarks, run comparison, XSD XML envelopes, dynamic JMS headers, and a hardened rootless Distroless Web UI.</description>
-    <url>https://github.com/prospectum-ict/mq-benchmarker</url>
+    <url>https://mqbenchmarker.com</url>
 
     <organization>
-        <name>Prospectum-ICT B.V.</name>
-        <url>https://prospectum-ict.nl</url>
+        <name>Prospectum ICT B.V.</name>
+        <url>https://prospectum-ict.nl/en/</url>
     </organization>
 
     <licenses>
@@ -40,7 +40,7 @@
     <properties>
         <java.version>25</java.version>
         <qpid-jms.version>2.11.0</qpid-jms.version>
-        <project.build.outputTimestamp>2026-12-11T00:00:00Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-14T00:00:00Z</project.build.outputTimestamp>
     </properties>
 
     <dependencies>
@@ -85,10 +85,22 @@
             <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
 
-        <!-- Testing -->
+        <!-- Testing & Embedded Apache Artemis Broker (test scope only) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.artemis</groupId>
+            <artifactId>artemis-server</artifactId>
+            <version>${artemis.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.artemis</groupId>
+            <artifactId>artemis-amqp-protocol</artifactId>
+            <version>${artemis.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -106,6 +118,7 @@
                 <configuration>
                     <schemaVersion>1.5</schemaVersion>
                     <includeProvidedScope>false</includeProvidedScope>
+                    <includeTestScope>false</includeTestScope>
                 </configuration>
                 <executions>
                     <execution>

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -35,8 +35,17 @@ public record RunReport(
             String profileName,
             String brokerType,
             String protocol,
-            String maskedEffectiveUri
-    ) {}
+            String maskedEffectiveUri,
+            String effectiveSendMode
+    ) {
+        public BrokerMetadata(
+                String profileName,
+                String brokerType,
+                String protocol,
+                String maskedEffectiveUri) {
+            this(profileName, brokerType, protocol, maskedEffectiveUri, null);
+        }
+    }
 
     public record WorkloadMetadata(
             String role,
@@ -49,15 +58,46 @@ public record RunReport(
             String connectionScaling,
             List<Integer> steps,
             int warmupSecPerStep,
-            int measureSecPerStep
-    ) {}
+            int measureSecPerStep,
+            String pacingMode,
+            Long targetRateMsgPerSec,
+            String latencyMetric,
+            String latencyUnit
+    ) {
+        public WorkloadMetadata(
+                String role,
+                int queues,
+                int payloadBytes,
+                boolean xsdEnabled,
+                int customHeaderCount,
+                boolean persistent,
+                boolean transacted,
+                String connectionScaling,
+                List<Integer> steps,
+                int warmupSecPerStep,
+                int measureSecPerStep) {
+            this(role, queues, payloadBytes, xsdEnabled, customHeaderCount,
+                    persistent, transacted, connectionScaling, steps,
+                    warmupSecPerStep, measureSecPerStep,
+                    null, null, null, null);
+        }
+    }
 
     public record RunHighlights(
             int optimalThreads,
             double peakMsgPerSec,
+            Double p95AtOptimalMicros,
             double p99AtOptimalMicros,
             boolean saturationDetected
-    ) {}
+    ) {
+        public RunHighlights(
+                int optimalThreads,
+                double peakMsgPerSec,
+                double p99AtOptimalMicros,
+                boolean saturationDetected) {
+            this(optimalThreads, peakMsgPerSec, null, p99AtOptimalMicros, saturationDetected);
+        }
+    }
 
     public record SweepStepSummary(
             int stepIndex,
@@ -111,6 +151,29 @@ public record RunReport(
             int stepCount,
             int optimalThreads,
             double peakMsgPerSec,
-            double p99AtOptimalMicros
-    ) {}
+            Double p95AtOptimalMicros,
+            double p99AtOptimalMicros,
+            String effectiveSendMode,
+            String pacingMode,
+            String latencyUnit
+    ) {
+        public RunIndexEntry(
+                String runId,
+                String startedAt,
+                String startedBy,
+                String mode,
+                String label,
+                String profileName,
+                String protocol,
+                String role,
+                int payloadBytes,
+                int stepCount,
+                int optimalThreads,
+                double peakMsgPerSec,
+                double p99AtOptimalMicros) {
+            this(runId, startedAt, startedBy, mode, label, profileName, protocol, role,
+                    payloadBytes, stepCount, optimalThreads, peakMsgPerSec,
+                    null, p99AtOptimalMicros, null, null, null);
+        }
+    }
 }

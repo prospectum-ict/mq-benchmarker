@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -123,6 +123,9 @@ public class RunReportRepository {
     }
 
     public String formatStepsAsCsv(RunReport report) {
+        boolean wallClockMillis = report.workload() != null
+                && "ms".equalsIgnoreCase(report.workload().latencyUnit());
+
         StringBuilder sb = new StringBuilder();
         sb.append("step,threads,connections,durationSec,primaryMsgPerSec,avgSentPerSec,avgRecvPerSec,")
           .append("avgMbPerSec,p50Ms,p95Ms,p99Ms,p999Ms,maxMs,errors,reconnects,clientCpuPct,clientBottleneck\n");
@@ -136,11 +139,11 @@ public class RunReportRepository {
               .append(s.avgSentPerSec()).append(',')
               .append(s.avgRecvPerSec()).append(',')
               .append(s.avgMbPerSec()).append(',')
-              .append(fmtMs(s.p50Micros())).append(',')
-              .append(fmtMs(s.p95Micros())).append(',')
-              .append(fmtMs(s.p99Micros())).append(',')
-              .append(fmtMs(s.p999Micros())).append(',')
-              .append(fmtMs(s.maxMicros())).append(',')
+              .append(fmtMs(s.p50Micros(), wallClockMillis)).append(',')
+              .append(fmtMs(s.p95Micros(), wallClockMillis)).append(',')
+              .append(fmtMs(s.p99Micros(), wallClockMillis)).append(',')
+              .append(fmtMs(s.p999Micros(), wallClockMillis)).append(',')
+              .append(fmtMs(s.maxMicros(), wallClockMillis)).append(',')
               .append(s.totalErrors()).append(',')
               .append(s.reconnectCount()).append(',')
               .append(s.avgClientCpuPct()).append(',')
@@ -183,7 +186,10 @@ public class RunReportRepository {
         }
     }
 
-    private static String fmtMs(double micros) {
+    private static String fmtMs(double micros, boolean wallClockMillis) {
+        if (wallClockMillis) {
+            return String.format(Locale.ROOT, "%.0f", micros / 1000.0);
+        }
         return String.format(Locale.ROOT, "%.3f", micros / 1000.0);
     }
 
@@ -207,7 +213,11 @@ public class RunReportRepository {
                 r.stepSummaries().size(),
                 r.highlights().optimalThreads(),
                 r.highlights().peakMsgPerSec(),
-                r.highlights().p99AtOptimalMicros()
+                r.highlights().p95AtOptimalMicros(),
+                r.highlights().p99AtOptimalMicros(),
+                r.broker().effectiveSendMode(),
+                r.workload().pacingMode(),
+                r.workload().latencyUnit()
         );
     }
 }

@@ -1,61 +1,100 @@
 {
   "properties": [
     {
-      "name": "app.security.enabled",
-      "type": "java.lang.Boolean",
-      "description": "Enable or disable HTTP authentication for the web dashboard and API.",
-      "defaultValue": true
-    },
-    {
-      "name": "app.security.username",
-      "type": "java.lang.String",
-      "description": "Username for web dashboard and API authentication.",
-      "defaultValue": "admin"
-    },
-    {
-      "name": "app.security.password",
-      "type": "java.lang.String",
-      "description": "Password for web dashboard and API authentication.",
-      "defaultValue": "benchmark"
-    },
-    {
       "name": "app.config.dir",
       "type": "java.lang.String",
-      "description": "Directory path where benchmarker-config.json is persisted.",
-      "defaultValue": "./data"
+      "defaultValue": "./data",
+      "description": "Writable directory for configuration, encrypted secrets, reports, and audit logs."
     },
     {
-      "name": "app.worker.username",
+      "name": "app.master.key",
       "type": "java.lang.String",
-      "description": "Basic Auth username used by a coordinator node when calling worker nodes."
+      "defaultValue": "",
+      "description": "External master passphrase used to derive the AES-256-GCM key via PBKDF2-HMAC-SHA256."
     },
     {
-      "name": "app.worker.password",
-      "type": "java.lang.String",
-      "description": "Basic Auth password used by a coordinator node when calling worker nodes."
+      "name": "app.runs.max-retained",
+      "type": "java.lang.Integer",
+      "defaultValue": 200,
+      "description": "Maximum number of saved benchmark run reports retained on disk before oldest runs are evicted."
     },
     {
       "name": "app.security.enabled",
       "type": "java.lang.Boolean",
       "defaultValue": true,
-      "description": "Enables Spring Security authentication and CSRF protection for the Web UI and API."
+      "description": "Enables Spring Security authentication on the Web UI and REST API."
     },
     {
       "name": "app.security.username",
       "type": "java.lang.String",
       "defaultValue": "admin",
-      "description": "Administrator username for signing in to the MQ Benchmarker Web UI."
+      "description": "Administrator username for Web UI authentication."
     },
     {
       "name": "app.security.password",
       "type": "java.lang.String",
       "defaultValue": "benchmark",
-      "description": "Administrator password for signing in to the MQ Benchmarker Web UI."
+      "description": "Administrator password (must be overridden unless app.security.allow-insecure-defaults=true)."
     },
     {
-      "name": "app.master.key",
+      "name": "app.security.allow-insecure-defaults",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Explicitly permits weak or default admin credentials for local sandbox evaluation only."
+    },
+    {
+      "name": "app.security.login.max-attempts",
+      "type": "java.lang.Integer",
+      "defaultValue": 5,
+      "description": "Maximum failed sign-in attempts per client IP before rate limiting activates."
+    },
+    {
+      "name": "app.security.login.window-seconds",
+      "type": "java.lang.Long",
+      "defaultValue": 60,
+      "description": "Sliding lockout window in seconds for failed sign-in rate limiting."
+    },
+    {
+      "name": "app.security.require-resolvable-host",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "Requires broker hostnames to resolve via DNS during runtime URI validation."
+    },
+    {
+      "name": "app.security.block-loopback",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Blocks loopback broker targets (127.0.0.0/8, ::1) when enabled."
+    },
+    {
+      "name": "app.security.block-private-networks",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Blocks RFC1918 and IPv6 ULA private network broker targets when enabled."
+    },
+    {
+      "name": "app.drivers.locked",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "Locks external driver plugin management while BenchmarkEngine executes built-in drivers."
+    },
+    {
+      "name": "app.drivers.maven-base-url",
       "type": "java.lang.String",
-      "description": "Master passphrase used to derive the AES-256-GCM key for encrypting stored broker credentials."
+      "defaultValue": "https://repo1.maven.org/maven2",
+      "description": "HTTPS Maven repository base URL for verified plugin downloads."
+    },
+    {
+      "name": "app.drivers.allow-insecure-mirror",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Permits non-HTTPS Maven mirror URLs for isolated internal artifact mirrors."
+    },
+    {
+      "name": "app.drivers.allow-unpinned-upload",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Permits manual upload of customer-licensed driver JARs without catalog SHA-256 pins."
     }
   ]
 }

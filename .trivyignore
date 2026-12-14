@@ -1,0 +1,6 @@
+# Trivy Vulnerability Exceptions (.trivyignore)
+# Only add a CVE ID here after verifying that the vulnerable code path is unreachable
+# in MQ Benchmarker. Always include a rationale and an expiration date, e.g.:
+#
+# # Reason: False positive on unused transitive XML helper; review by 2027-01-15
+# CVE-YYYY-NNNNN exp:2027-01-15

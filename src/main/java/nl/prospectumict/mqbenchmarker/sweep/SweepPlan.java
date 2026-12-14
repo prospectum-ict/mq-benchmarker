@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,7 +31,9 @@ public record SweepPlan(
         int measureSecPerStep,
         int configuredMaxConnections,
         ConnectionScaling connectionScaling,
-        ConsumerSweepPolicy consumerSweepPolicy
+        ConsumerSweepPolicy consumerSweepPolicy,
+        long targetRateMsgPerSec,
+        long targetRatePerThreadMsgPerSec
 ) {
     public enum ConnectionScaling { SCALE_WITH_THREADS, FIXED_POOL }
     public enum ConsumerSweepPolicy { FIXED_HIGH, MATCH_STEPS }
@@ -41,6 +43,23 @@ public record SweepPlan(
     public static final int DEFAULT_STEPPED_MEASURE_SEC = 30;
     public static final int STEPPED_AUTO_MAX_CONNECTIONS = 100;
     public static final int STEPPED_FIXED_QUEUES = 1;
+    private static final long MAX_TARGET_RATE_MSG_PER_SEC = 10_000_000L;
+
+    public SweepPlan(
+            String mode,
+            String label,
+            boolean countBased,
+            long targetMessageCount,
+            List<Integer> threadSteps,
+            int warmupSecPerStep,
+            int measureSecPerStep,
+            int configuredMaxConnections,
+            ConnectionScaling connectionScaling,
+            ConsumerSweepPolicy consumerSweepPolicy) {
+        this(mode, label, countBased, targetMessageCount, threadSteps,
+                warmupSecPerStep, measureSecPerStep, configuredMaxConnections,
+                connectionScaling, consumerSweepPolicy, 0L, 0L);
+    }
 
     public static SweepPlan fromConfig(
             Map<String, String> config,
@@ -59,6 +78,13 @@ public record SweepPlan(
                 || "STEPPED_BENCHMARK".equals(rawMode)
                 || "sweep".equalsIgnoreCase(stopCondition)
                 || "stepped".equalsIgnoreCase(stopCondition);
+
+        long totalTargetRate = parseLong(
+                firstNonBlank(config.get("targetRateMsgPerSec"), config.get("targetRate")),
+                0L, 0L, MAX_TARGET_RATE_MSG_PER_SEC);
+        long perThreadTargetRate = parseLong(
+                firstNonBlank(config.get("targetRatePerThreadMsgPerSec"), config.get("targetRatePerThread")),
+                0L, 0L, MAX_TARGET_RATE_MSG_PER_SEC);
 
         String customLabel = config.getOrDefault("runLabel", "").trim();
         String testSetName = config.getOrDefault("testSetName", "").trim();
@@ -87,7 +113,9 @@ public record SweepPlan(
                     durationSec,
                     maxConnections,
                     ConnectionScaling.FIXED_POOL,
-                    ConsumerSweepPolicy.FIXED_HIGH
+                    ConsumerSweepPolicy.FIXED_HIGH,
+                    totalTargetRate,
+                    perThreadTargetRate
             );
         }
 
@@ -105,12 +133,50 @@ public record SweepPlan(
                 measureSec,
                 STEPPED_AUTO_MAX_CONNECTIONS,
                 ConnectionScaling.SCALE_WITH_THREADS,
-                ConsumerSweepPolicy.MATCH_STEPS
+                ConsumerSweepPolicy.MATCH_STEPS,
+                totalTargetRate,
+                perThreadTargetRate
         );
     }
 
     public boolean isStepped() {
         return "THREAD_SWEEP".equals(mode);
+    }
+
+    public boolean isOpenLoop() {
+        return targetRateMsgPerSec > 0L || targetRatePerThreadMsgPerSec > 0L;
+    }
+
+    public String pacingMode() {
+        return isOpenLoop() ? "OPEN_LOOP" : "CLOSED_LOOP";
+    }
+
+    public long effectiveTargetRateForStep(int activeProducerThreads) {
+        if (activeProducerThreads <= 0) {
+            return 0L;
+        }
+        if (targetRatePerThreadMsgPerSec > 0L) {
+            long scaled = targetRatePerThreadMsgPerSec * activeProducerThreads;
+            return Math.min(MAX_TARGET_RATE_MSG_PER_SEC, Math.max(1L, scaled));
+        }
+        return Math.max(0L, targetRateMsgPerSec);
+    }
+
+    public long expectedProducerIntervalNanos(int activeProducerThreads) {
+        long stepRate = effectiveTargetRateForStep(activeProducerThreads);
+        if (stepRate <= 0L || activeProducerThreads <= 0) {
+            return 0L;
+        }
+        double perThreadRate = (double) stepRate / activeProducerThreads;
+        if (perThreadRate <= 0.0) {
+            return 0L;
+        }
+        return Math.max(1_000L, Math.round(1_000_000_000.0 / perThreadRate));
+    }
+
+    public long expectedProducerIntervalMicros(int activeProducerThreads) {
+        long nanos = expectedProducerIntervalNanos(activeProducerThreads);
+        return nanos > 0L ? Math.max(1L, nanos / 1_000L) : 0L;
     }
 
     public int effectiveQueues(int configuredQueues) {
@@ -174,6 +240,13 @@ public record SweepPlan(
                 : payloadBytes + "B";
         String payloadTag = xsdEnabled ? sizeStr + " XSD" : sizeStr;
         return protocol + " · " + role + " · " + payloadTag + (isStepped ? " (Stepped)" : "");
+    }
+
+    private static String firstNonBlank(String primary, String secondary) {
+        if (primary != null && !primary.isBlank()) {
+            return primary;
+        }
+        return secondary;
     }
 
     private static int parseInt(String val, int fallback, int min, int max) {

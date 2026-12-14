@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -77,6 +77,7 @@ public final class SweepOrchestrator {
         String startedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         List<TelemetryTick> timeline = new ArrayList<>();
         List<SweepStepSummary> stepSummaries = new ArrayList<>();
+        boolean wallClockMs = workloadMeta != null && "ms".equalsIgnoreCase(workloadMeta.latencyUnit());
 
         int elapsedSec = 0;
 
@@ -89,7 +90,7 @@ public final class SweepOrchestrator {
             controller.applyStepScaling(targetThreads, targetConns);
 
             if (plan.isStepped()) {
-                int qCount = workloadMeta.queues();
+                int qCount = workloadMeta != null ? workloadMeta.queues() : 1;
                 int actualConns = controller.currentActiveConnections();
                 controller.onStepTransitionLog("[STEPPED] Step " + (stepIdx + 1) + "/"
                         + plan.threadSteps().size() + ": scaled to " + controller.describeActiveConcurrency()
@@ -155,9 +156,13 @@ public final class SweepOrchestrator {
                 if (plan.isStepped() && !stopRequested.get()) {
                     controller.onStepTransitionLog(String.format(
                             Locale.ROOT,
-                            "[STEPPED] Step %d result (%s): %.1f msg/s | p99=%.2f ms | CPU=%.1f%%",
-                            stepIdx + 1, controller.describeActiveConcurrency(), summary.primaryMsgPerSec(),
-                            summary.p99Micros() / 1000.0, summary.avgClientCpuPct()));
+                            "[STEPPED] Step %d result (%s): %.1f msg/s | p95=%s | p99=%s | CPU=%.1f%%",
+                            stepIdx + 1,
+                            controller.describeActiveConcurrency(),
+                            summary.primaryMsgPerSec(),
+                            formatStepLatencyMs(summary.p95Micros(), wallClockMs),
+                            formatStepLatencyMs(summary.p99Micros(), wallClockMs),
+                            summary.avgClientCpuPct()));
                 }
             }
         }
@@ -169,7 +174,7 @@ public final class SweepOrchestrator {
 
         RunHighlights highlights = computeHighlights(stepSummaries);
         return new RunReport(
-                1,
+                2,
                 reportRunId,
                 startedAt,
                 "local",
@@ -204,9 +209,13 @@ public final class SweepOrchestrator {
         return !stopRequested.get();
     }
 
-    private static RunHighlights computeHighlights(List<SweepStepSummary> steps) {
-        if (steps.isEmpty()) {
-            return new RunHighlights(0, 0.0, 0.0, false);
+    /**
+     * Evaluates throughput scaling and tail-latency growth against the best optimal step
+     * achieved so far, preventing post-dip partial recoveries from selecting a worse optimum.
+     */
+    public static RunHighlights computeHighlights(List<SweepStepSummary> steps) {
+        if (steps == null || steps.isEmpty()) {
+            return new RunHighlights(0, 0.0, 0.0, 0.0, false);
         }
 
         SweepStepSummary peakStep = steps.getFirst();
@@ -220,17 +229,19 @@ public final class SweepOrchestrator {
         boolean saturated = false;
 
         for (int i = 1; i < steps.size(); i++) {
-            SweepStepSummary prev = steps.get(i - 1);
             SweepStepSummary curr = steps.get(i);
 
-            double gainRatio = prev.primaryMsgPerSec() > 0.0
-                    ? (curr.primaryMsgPerSec() - prev.primaryMsgPerSec()) / prev.primaryMsgPerSec()
-                    : 1.0;
-            double p99JumpRatio = prev.p99Micros() > 0.0
-                    ? (curr.p99Micros() - prev.p99Micros()) / prev.p99Micros()
-                    : 0.0;
+            double bestRateSoFar = optimal.primaryMsgPerSec();
+            double gainRatio = bestRateSoFar > 0.0
+                    ? (curr.primaryMsgPerSec() - bestRateSoFar) / bestRateSoFar
+                    : (curr.primaryMsgPerSec() > 0.0 ? 1.0 : 0.0);
 
-            if (gainRatio < 0.05 && p99JumpRatio > 0.25) {
+            double baselineP99 = optimal.p99Micros();
+            double p99JumpRatio = baselineP99 > 0.0
+                    ? (curr.p99Micros() - baselineP99) / baselineP99
+                    : (curr.p99Micros() > 0.0 ? 1.0 : 0.0);
+
+            if (gainRatio < 0.05 && p99JumpRatio > 0.25 && curr.reconnectCount() == 0L) {
                 saturated = true;
                 break;
             }
@@ -242,9 +253,17 @@ public final class SweepOrchestrator {
         return new RunHighlights(
                 optimal.threads(),
                 peakStep.primaryMsgPerSec(),
+                optimal.p95Micros(),
                 optimal.p99Micros(),
                 saturated
         );
+    }
+
+    private static String formatStepLatencyMs(double micros, boolean wallClockMs) {
+        double ms = micros / 1000.0;
+        return wallClockMs
+                ? String.format(Locale.ROOT, "%.0f ms", ms)
+                : String.format(Locale.ROOT, "%.2f ms", ms);
     }
 
     private static String generateReportRunId() {

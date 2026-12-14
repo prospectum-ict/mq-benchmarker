@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Prospectum-ICT B.V.
+ * Copyright 2026 Prospectum ICT B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,17 +15,21 @@
  */
 package nl.prospectumict.mqbenchmarker.testsets;
 
+import nl.prospectumict.mqbenchmarker.ConfigurationCorruptException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,6 +39,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @Repository
 public class TestSetRepository {
@@ -69,6 +74,9 @@ public class TestSetRepository {
     private final ObjectMapper mapper;
     private final Path dataDir;
     private final Path testSetsFile;
+
+    private boolean corruptLockActive = false;
+    private Path lastCorruptBackupPath = null;
 
     public TestSetRepository(
             ObjectMapper mapper,
@@ -123,7 +131,7 @@ public class TestSetRepository {
      */
     public synchronized int importPayload(Object rawPayload) {
         List<?> rawItems = extractRawList(rawPayload);
-        if (rawItems.isEmpty()) {
+        if (rawItems == null || rawItems.isEmpty()) {
             throw new IllegalArgumentException("No valid Test Sets found in uploaded JSON.");
         }
 
@@ -174,6 +182,8 @@ public class TestSetRepository {
 
     private List<TestSet> loadOrSeedInternal() {
         if (!isNonEmptyFile(testSetsFile)) {
+            corruptLockActive = false;
+            lastCorruptBackupPath = null;
             List<TestSet> defaults = buildDefaultTestSets();
             try {
                 persistAtomically(defaults);
@@ -186,6 +196,12 @@ public class TestSetRepository {
         try {
             Object raw = mapper.readValue(testSetsFile.toFile(), Object.class);
             List<?> rawList = extractRawList(raw);
+            if (rawList == null) {
+                throw new IOException("Expected a JSON array or an object containing a 'testSets' array");
+            }
+            corruptLockActive = false;
+            lastCorruptBackupPath = null;
+
             List<TestSet> loaded = new ArrayList<>();
             for (Object item : rawList) {
                 if (item instanceof Map<?, ?> map) {
@@ -196,64 +212,123 @@ public class TestSetRepository {
                     }
                 }
             }
-            return loaded.isEmpty() ? buildDefaultTestSets() : loaded;
+            return loaded;
+        } catch (ConfigurationCorruptException cce) {
+            throw cce;
         } catch (Exception e) {
-            log.error("Failed to read {}, falling back to default Test Set: {}", testSetsFile, e.getMessage());
-            return buildDefaultTestSets();
+            Path backup = quarantineCorruptTestSetsCopy();
+            corruptLockActive = true;
+            String backupInfo = backup != null
+                    ? "Forensic backup saved to '" + backup.getFileName() + "'."
+                    : "Original file left untouched on disk.";
+            log.error("Refusing to overwrite unreadable Test Sets file {}: {} ({})",
+                    testSetsFile, e.getMessage(), backupInfo);
+            throw new ConfigurationCorruptException(
+                    "Test Sets file '" + testSetsFile.getFileName() + "' is unreadable or corrupt. "
+                            + backupInfo + " All Test Set writes are locked to prevent data loss until repaired.",
+                    e);
+        }
+    }
+
+    private Path quarantineCorruptTestSetsCopy() {
+        try {
+            if (lastCorruptBackupPath != null
+                    && Files.isRegularFile(lastCorruptBackupPath)
+                    && Files.mismatch(testSetsFile, lastCorruptBackupPath) == -1L) {
+                return lastCorruptBackupPath;
+            }
+            if (Files.isDirectory(dataDir)) {
+                try (Stream<Path> files = Files.list(dataDir)) {
+                    for (Path candidate : files.toList()) {
+                        String fileName = candidate.getFileName().toString();
+                        if (fileName.startsWith("test-sets.json.corrupt-")
+                                && Files.isRegularFile(candidate)
+                                && Files.mismatch(testSetsFile, candidate) == -1L) {
+                            lastCorruptBackupPath = candidate;
+                            return candidate;
+                        }
+                    }
+                }
+            }
+            Path backup = dataDir.resolve("test-sets.json.corrupt-" + Instant.now().getEpochSecond());
+            Files.copy(testSetsFile, backup, StandardCopyOption.REPLACE_EXISTING);
+            restrictPermissionsIfPosix(backup);
+            lastCorruptBackupPath = backup;
+            return backup;
+        } catch (Exception copyEx) {
+            log.error("Unable to create forensic backup copy of {}: {}", testSetsFile, copyEx.getMessage());
+            return null;
         }
     }
 
     private void persistAtomically(List<TestSet> sets) {
+        if (corruptLockActive) {
+            throw new ConfigurationCorruptException(
+                    "Refusing to overwrite corrupt test-sets.json while write lock is active.");
+        }
         try {
             Files.createDirectories(dataDir);
             Path tmpFile = dataDir.resolve("test-sets.json.tmp");
             TestSetFile wrapper = new TestSetFile(1, sets);
             mapper.writerWithDefaultPrettyPrinter().writeValue(tmpFile.toFile(), wrapper);
+            restrictPermissionsIfPosix(tmpFile);
             try {
                 Files.move(tmpFile, testSetsFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmpFile, testSetsFile, StandardCopyOption.REPLACE_EXISTING);
             }
+            restrictPermissionsIfPosix(testSetsFile);
         } catch (Exception e) {
             log.error("Failed to save Test Sets to {}: {}", testSetsFile, e.getMessage(), e);
             throw new IllegalStateException("Failed to persist test-sets.json", e);
         }
     }
 
+    private static void restrictPermissionsIfPosix(Path file) {
+        try {
+            if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private TestSet sanitizeInput(Map<String, Object> input, boolean requireName) {
-        String name = str(input.get("name")).trim();
+        String name = str(input != null ? input.get("name") : null).trim();
         if (requireName && name.isEmpty()) {
             throw new IllegalArgumentException("Test Set name is required.");
         }
+        Map<String, Object> safe = input != null ? input : Map.of();
 
-        String rawId = str(input.get("id")).trim();
+        String rawId = str(safe.get("id")).trim();
         String id = (!rawId.isEmpty() && SAFE_ID_PATTERN.matcher(rawId).matches())
                 ? rawId
                 : "ts-" + UUID.randomUUID().toString().substring(0, 8);
 
-        String rawMode = strOrDefault(input.get("mode"), "sweep").toLowerCase(Locale.ROOT);
+        String rawMode = strOrDefault(safe.get("mode"), "sweep").toLowerCase(Locale.ROOT);
         String mode = ("time".equals(rawMode) || "messages".equals(rawMode)) ? rawMode : "sweep";
 
         int defaultDuration = "sweep".equals(mode) ? 30 : 60;
         int minDuration = "sweep".equals(mode) ? 5 : 1;
 
-        String rawRole = strOrDefault(input.get("role"), "KEEP").toUpperCase(Locale.ROOT);
+        String rawRole = strOrDefault(safe.get("role"), "KEEP").toUpperCase(Locale.ROOT);
         String role = VALID_ROLES.contains(rawRole) ? rawRole : "KEEP";
 
-        boolean persistent = input.get("persistent") == null
-                || !"false".equalsIgnoreCase(str(input.get("persistent")).trim());
-        boolean txEnabled = "true".equalsIgnoreCase(str(input.get("txEnabled")).trim());
-        boolean purgeQueues = "true".equalsIgnoreCase(str(input.get("purgeQueues")).trim());
+        boolean persistent = safe.get("persistent") == null
+                || !"false".equalsIgnoreCase(str(safe.get("persistent")).trim());
+        boolean txEnabled = "true".equalsIgnoreCase(str(safe.get("txEnabled")).trim());
+        // Destructive queue purging defaults strictly to false when omitted
+        boolean purgeQueues = "true".equalsIgnoreCase(str(safe.get("purgeQueues")).trim());
 
         return new TestSet(
                 id,
                 name,
                 mode,
-                normalizeSweepSteps(strOrDefault(input.get("sweepSteps"), DEFAULT_STEPPED_STEPS)),
-                parseBoundedInt(input.get("warmupSec"), 5, 0, 120),
-                parseBoundedInt(input.get("durationSec"), defaultDuration, minDuration, 86_400),
-                parsePositiveLong(input.get("totalMessages"), 500_000L),
-                parseBoundedInt(input.get("payloadSize"), 4096, 1, 10_485_760),
+                normalizeSweepSteps(strOrDefault(safe.get("sweepSteps"), DEFAULT_STEPPED_STEPS)),
+                parseBoundedInt(safe.get("warmupSec"), 5, 0, 120),
+                parseBoundedInt(safe.get("durationSec"), defaultDuration, minDuration, 86_400),
+                parsePositiveLong(safe.get("totalMessages"), 500_000L),
+                parseBoundedInt(safe.get("payloadSize"), 4096, 1, 10_485_760),
                 role,
                 persistent,
                 txEnabled,
@@ -295,7 +370,7 @@ public class TestSetRepository {
         if (rawPayload instanceof Map<?, ?> map && map.get("testSets") instanceof List<?> nested) {
             return nested;
         }
-        return List.of();
+        return null;
     }
 
     private static int findMatchingIndex(List<TestSet> list, TestSet candidate) {

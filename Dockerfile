@@ -1,5 +1,5 @@
 # ==========================================
-# STAGE 1: Build (Temurin 25 LTS Noble + Maven Wrapper)
+# STAGE 1: Build (Temurin 25 LTS UBI 10 Minimal + Maven Wrapper)
 # ==========================================
 FROM eclipse-temurin:25-jdk-ubi10-minimal AS build
 WORKDIR /app
@@ -20,10 +20,12 @@ RUN ./mvnw -B -ntp package -DskipTests=${SKIP_TESTS} && \
 FROM gcr.io/distroless/java25-debian13:nonroot
 
 LABEL org.opencontainers.image.title="MQ Benchmarker" \
-      org.opencontainers.image.description="Multi-protocol MQ capacity & HA/failover benchmarker with Stepped Benchmarks, run comparison, XSD XML envelopes, dynamic JMS headers, and a hardened rootless Distroless Web UI." \
-      org.opencontainers.image.vendor="Prospectum-ICT B.V." \
-      org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.source="https://github.com/prospectum-ict/mq-benchmarker"
+      org.opencontainers.image.description="Hardened real-world message broker benchmark tool for Apache Artemis, Red Hat AMQ & AMQP 1.0" \
+      org.opencontainers.image.url="https://mqbenchmarker.com" \
+      org.opencontainers.image.documentation="https://github.com/prospectum-ict/mq-benchmarker#readme" \
+      org.opencontainers.image.source="https://github.com/prospectum-ict/mq-benchmarker" \
+      org.opencontainers.image.vendor="Prospectum ICT B.V." \
+      org.opencontainers.image.licenses="Apache-2.0"
 
 WORKDIR /app
 

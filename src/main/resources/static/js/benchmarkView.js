@@ -16,6 +16,13 @@ const DEFAULT_STEPPED_MEASURE_SEC = 30;
 const STEPPED_MANAGED_IDS = ['maxConnections', 'producerThreads', 'consumerThreads'];
 const STEPPED_TOOLTIP = 'Managed automatically by Stepped Benchmark (symmetric P/C threads per step, up to 100 connections/side)';
 
+const SHORT_SEND_MODE_LABELS = {
+    SYNC_BROKER_ACK: 'Sync ack',
+    SYNC_TX_COMMIT: 'Sync TX',
+    ASYNC_CONFIRMATION_WINDOW: 'Async win',
+    ASYNC_SOCKET_BUFFER: 'Async buf'
+};
+
 let pollInterval = null;
 let profilesState = { authProfiles: [], brokerProfiles: [], testSets: [] };
 let hasRunOnce = false;
@@ -33,7 +40,7 @@ export function initBenchmarkView(navCallbacks = {}) {
     toggleRole();
     toggleCondition();
     togglePayload();
-    toggleAuthFields();
+    syncAuthSelectForBrokerProfile('');
     fetchStats(true);
 }
 
@@ -115,11 +122,12 @@ export function syncBenchmarkProfiles(settings) {
         if ((profilesState.authProfiles || []).some(a => a.id === prevAuth)) {
             authSelect.value = prevAuth;
         }
-        toggleAuthFields();
     }
 
     if (activeBrokerId) {
         applyBrokerProfile(activeBrokerId);
+    } else {
+        syncAuthSelectForBrokerProfile('');
     }
 }
 
@@ -146,11 +154,18 @@ function bindEvents() {
     on('savedTestSets', 'change', e => applyTestSet(e.target.value));
     on('authProfileSelect', 'change', toggleAuthFields);
     on('brokerType', 'change', () => {
+        detachSavedBrokerIfTargetEdited();
         updateBrokerFields(false);
         refreshUriPreview();
     });
-    on('brokerUrl', 'input', refreshUriPreview);
-    on('protocol', 'change', refreshUriPreview);
+    on('brokerUrl', 'input', () => {
+        detachSavedBrokerIfTargetEdited();
+        refreshUriPreview();
+    });
+    on('protocol', 'change', () => {
+        detachSavedBrokerIfTargetEdited();
+        refreshUriPreview();
+    });
     on('role', 'change', () => {
         toggleRole();
         syncArchitectureFieldsForMode();
@@ -188,6 +203,61 @@ function bindEvents() {
 
     on('startBtn', 'click', startBenchmark);
     on('stopBtn', 'click', stopBenchmark);
+}
+
+/**
+ * Stored credentials are strictly bound to saved Broker Profiles (Finding 4).
+ * If the user edits the endpoint URL or protocol away from the saved Broker Profile,
+ * switch cleanly to Ad-hoc / Manual Credentials mode rather than leaking or failing unexpectedly.
+ */
+function detachSavedBrokerIfTargetEdited() {
+    const targetSelect = document.getElementById('savedTargets');
+    if (!targetSelect || !targetSelect.value) return;
+
+    const brk = (profilesState.brokerProfiles || []).find(b => b.id === targetSelect.value);
+    if (!brk) return;
+
+    const currentUrl = (document.getElementById('brokerUrl')?.value || '').trim();
+    const currentProto = (document.getElementById('protocol')?.value || '').trim().toUpperCase();
+    const currentType = (document.getElementById('brokerType')?.value || '').trim().toUpperCase();
+
+    const savedUrl = String(brk.brokerUrl || '').trim();
+    const savedProto = String(brk.protocol || 'CORE').trim().toUpperCase();
+    const savedType = String(brk.brokerType || 'ARTEMIS').trim().toUpperCase();
+
+    if (currentUrl !== savedUrl || currentProto !== savedProto || currentType !== savedType) {
+        targetSelect.value = '';
+        syncAuthSelectForBrokerProfile('');
+    }
+}
+
+function syncAuthSelectForBrokerProfile(brokerProfileId) {
+    const authSelect = document.getElementById('authProfileSelect');
+    if (!authSelect) return;
+
+    const brk = brokerProfileId
+        ? (profilesState.brokerProfiles || []).find(b => b.id === brokerProfileId)
+        : null;
+    const boundAuthId = brk?.authProfileId || '';
+
+    Array.from(authSelect.options).forEach(opt => {
+        if (!opt.value) {
+            opt.disabled = false;
+            return;
+        }
+        opt.disabled = opt.value !== boundAuthId;
+    });
+
+    if (boundAuthId && (profilesState.authProfiles || []).some(a => a.id === boundAuthId)) {
+        authSelect.value = boundAuthId;
+        authSelect.title = 'Bound to selected Broker Profile (or switch to Manual Credentials)';
+    } else {
+        authSelect.value = '';
+        authSelect.title = brokerProfileId
+            ? 'No stored Auth Profile is linked to this Broker Profile in Settings'
+            : 'Select a saved Broker Profile to use stored encrypted credentials';
+    }
+    toggleAuthFields();
 }
 
 function markTestSetCustomIfUserEdited() {
@@ -246,6 +316,11 @@ function applyTestSet(testSetId) {
         document.getElementById('txEnabled').value = String(Boolean(ts.txEnabled));
         document.getElementById('purgeQueues').value = String(Boolean(ts.purgeQueues));
 
+        const targetRateInput = document.getElementById('targetRateMsgPerSec');
+        if (targetRateInput && ts.targetRateMsgPerSec !== undefined) {
+            targetRateInput.value = String(ts.targetRateMsgPerSec || 0);
+        }
+
         toggleCondition();
         togglePayload();
     } finally {
@@ -292,11 +367,15 @@ function captureCurrentWorkloadAsTestSetDraft() {
 
 function applyBrokerProfile(profileId) {
     if (!profileId) {
+        syncAuthSelectForBrokerProfile('');
         applyProfileUriTuning(null);
         return;
     }
     const brk = (profilesState.brokerProfiles || []).find(b => b.id === profileId);
-    if (!brk) return;
+    if (!brk) {
+        syncAuthSelectForBrokerProfile('');
+        return;
+    }
 
     const brokerSelect = document.getElementById('brokerType');
     const targetType = brk.brokerType || 'ARTEMIS';
@@ -317,13 +396,7 @@ function applyBrokerProfile(profileId) {
     if (brk.replyQueuePattern) document.getElementById('replyQueuePattern').value = brk.replyQueuePattern;
     if (brk.defaultQueues) document.getElementById('queues').value = brk.defaultQueues;
 
-    const authSelect = document.getElementById('authProfileSelect');
-    if (authSelect) {
-        const exists = (profilesState.authProfiles || []).some(a => a.id === brk.authProfileId);
-        authSelect.value = exists ? brk.authProfileId : '';
-        toggleAuthFields();
-    }
-
+    syncAuthSelectForBrokerProfile(profileId);
     applyProfileUriTuning(brk.uriTuning);
 }
 
@@ -548,6 +621,7 @@ async function startBenchmark() {
     const selectedTestSet = (profilesState.testSets || []).find(t => t.id === selectedTestSetId);
     const stopCond = document.getElementById('stopCondition').value;
     const rawWarmup = document.getElementById('sweepWarmupSec')?.value;
+    const rawTargetRate = document.getElementById('targetRateMsgPerSec')?.value;
 
     const config = {
         brokerProfileId,
@@ -580,6 +654,7 @@ async function startBenchmark() {
         purgeQueues: document.getElementById('purgeQueues').value,
         xmlEnvelopeEnabled: String(isEnvelopeEnabledForRun()),
         customHeadersEnabled: String(isHeadersEnabledForRun()),
+        ...(rawTargetRate ? { targetRateMsgPerSec: rawTargetRate } : {}),
         ...getUriTuningConfig()
     };
 
@@ -595,7 +670,17 @@ async function startBenchmark() {
             fetchStats(false);
             startPolling();
         } else {
-            alert(`Failed to start benchmark (HTTP ${res.status})`);
+            let reason = `HTTP ${res.status}`;
+            try {
+                const body = await res.json();
+                if (body && body.error) {
+                    reason = body.error;
+                }
+            } catch {
+                // Fallback to HTTP status code if body is empty
+            }
+            await fetchStats(false);
+            alert(`Unable to start benchmark: ${reason}`);
         }
     } catch (err) {
         alert('Network error while starting benchmark: ' + err.message);
@@ -614,9 +699,34 @@ async function stopBenchmark() {
     }
 }
 
-function formatMicrosAsMs(micros) {
-    if (!micros || micros <= 0) return '—';
-    return `${(micros / 1000.0).toFixed(2)} ms`;
+function formatLiveLatency(micros, wallClockMs, hasSamples) {
+    if (micros === null || micros === undefined || Number.isNaN(Number(micros))) {
+        return '—';
+    }
+    const num = Number(micros);
+    if (wallClockMs) {
+        if (!hasSamples && num <= 0) return '—';
+        if (num < 0) return '—';
+        return `${Math.round(num / 1000.0)} ms`;
+    }
+    if (num <= 0) return '—';
+    return `${(num / 1000.0).toFixed(2)} ms`;
+}
+
+function describeLiveLatencyContext(data) {
+    if (data.latencyUnit === 'ms' || data.role === 'RECEIVER') {
+        return 'transit (ms, clock-dep.)';
+    }
+    if (data.latencyMetric === 'REQUEST_REPLY_RTT_US') {
+        return 'RTT';
+    }
+    if (data.latencyMetric === 'RESPONDER_REPLY_SEND_US') {
+        return 'Reply send';
+    }
+    if (data.latencyMetric === 'IN_JVM_TRANSIT_NANOTIME_US') {
+        return 'In-JVM E2E';
+    }
+    return SHORT_SEND_MODE_LABELS[data.effectiveSendMode] || 'Send';
 }
 
 async function fetchStats(isInitialCheck) {
@@ -651,10 +761,13 @@ async function fetchStats(isInitialCheck) {
         }
 
         if (subStatusEl) {
+            const pacingSuffix = data.pacingMode === 'OPEN_LOOP' && data.targetRateMsgPerSec > 0
+                ? ` • Open-Loop (${Number(data.targetRateMsgPerSec).toLocaleString()} msg/s)`
+                : '';
             if (isActive && data.runMode === 'THREAD_SWEEP' && data.sweepTotalSteps > 0) {
-                subStatusEl.textContent = `Step ${data.sweepStepIndex || 1}/${data.sweepTotalSteps} • ${data.phase || 'INIT'}`;
+                subStatusEl.textContent = `Step ${data.sweepStepIndex || 1}/${data.sweepTotalSteps} • ${data.phase || 'INIT'}${pacingSuffix}`;
             } else if (isActive) {
-                subStatusEl.textContent = `Single Run • ${data.phase || 'MEASURING'}`;
+                subStatusEl.textContent = `Single Run • ${data.phase || 'MEASURING'}${pacingSuffix}`;
             } else if (data.lastCompletedRunId) {
                 subStatusEl.textContent = `Saved: ${data.lastCompletedRunId}`;
             } else {
@@ -667,11 +780,20 @@ async function fetchStats(isInitialCheck) {
         document.getElementById('rateProduced').textContent = (data.producedRate || 0).toLocaleString() + ' msg/s';
         document.getElementById('rateConsumed').textContent = (data.consumedRate || 0).toLocaleString() + ' msg/s';
 
+        const wallClockMs = data.latencyUnit === 'ms' || data.role === 'RECEIVER';
+        const hasRecvSamples = Number(data.consumedRate || 0) > 0 || Number(data.consumed || 0) > 0;
         const p99El = document.getElementById('valLatencyP99');
         const subLatEl = document.getElementById('subLatencyPercentiles');
-        if (p99El) p99El.textContent = formatMicrosAsMs(data.p99Micros);
+        if (p99El) {
+            p99El.textContent = formatLiveLatency(data.p99Micros, wallClockMs, hasRecvSamples);
+        }
         if (subLatEl) {
-            subLatEl.textContent = `p50: ${formatMicrosAsMs(data.p50Micros)} • p99.9: ${formatMicrosAsMs(data.p999Micros)}`;
+            const p50Text = formatLiveLatency(data.p50Micros, wallClockMs, hasRecvSamples);
+            const p95Text = formatLiveLatency(data.p95Micros, wallClockMs, hasRecvSamples);
+            const p999Text = formatLiveLatency(data.p999Micros, wallClockMs, hasRecvSamples);
+            const ctxBadge = describeLiveLatencyContext(data);
+            subLatEl.textContent = `p50: ${p50Text} • p95: ${p95Text} • ${ctxBadge}`;
+            subLatEl.title = `p50: ${p50Text} | p95: ${p95Text} | p99.9: ${p999Text} (${data.latencyMetric || 'PRODUCER_SEND_US'}, ${data.effectiveSendMode || 'DEFAULT'})`;
         }
 
         const concEl = document.getElementById('valActiveConcurrency');

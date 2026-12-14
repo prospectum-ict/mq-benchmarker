@@ -10,6 +10,22 @@ const BROKER_TYPE_LABELS = {
     IBMMQ: 'IBM MQ'
 };
 
+const SEND_MODE_LABELS = {
+    SYNC_BROKER_ACK: 'Sync Broker Ack',
+    SYNC_TX_COMMIT: 'Sync TX Commit',
+    ASYNC_CONFIRMATION_WINDOW: 'Async Confirm Window',
+    ASYNC_SOCKET_BUFFER: 'Async Socket Write',
+    'N/A_CONSUMER_ONLY': 'Consumer Only'
+};
+
+const SEND_MODE_SHORT = {
+    SYNC_BROKER_ACK: 'Sync',
+    SYNC_TX_COMMIT: 'Sync TX',
+    ASYNC_CONFIRMATION_WINDOW: 'Async Win',
+    ASYNC_SOCKET_BUFFER: 'Async',
+    'N/A_CONSUMER_ONLY': 'Transit (ms)'
+};
+
 const LATENCY_META = {
     p50: { field: 'p50Micros', short: 'p50', axisLabel: 'p50 Median Latency (ms)' },
     p95: { field: 'p95Micros', short: 'p95', axisLabel: 'p95 Latency (ms)' },
@@ -212,7 +228,7 @@ function renderHistoryTable() {
     const filtered = query
         ? indexEntries.filter(e => {
             const brokerText = formatBrokerName(e.profileName, e.brokerType, e.protocol);
-            return `${e.label} ${brokerText} ${e.profileName} ${e.protocol} ${e.role} ${e.mode} ${e.runId}`
+            return `${e.label} ${brokerText} ${e.profileName} ${e.protocol} ${e.role} ${e.mode} ${e.runId} ${e.effectiveSendMode || ''}`
                 .toLowerCase()
                 .includes(query);
         })
@@ -225,6 +241,7 @@ function renderHistoryTable() {
     filtered.forEach(entry => {
         const isCompared = comparedRunIds.includes(entry.runId);
         const isSelectedSingle = comparedRunIds.length === 0 && entry.runId === activeSingleRunId;
+        const wallClockMs = isWallClockMs(entry);
 
         const tr = document.createElement('tr');
         tr.className = 'results-row';
@@ -282,7 +299,9 @@ function renderHistoryTable() {
         const protoText = document.createElement('div');
         protoText.className = 'profile-sub';
         protoText.style.marginTop = '3px';
-        protoText.textContent = `${entry.protocol} • ${entry.role} • ${formatBytes(entry.payloadBytes)}`;
+        const sendShort = entry.effectiveSendMode ? SEND_MODE_SHORT[entry.effectiveSendMode] : '';
+        const pacingTag = entry.pacingMode === 'OPEN_LOOP' ? ' • Open-Loop' : '';
+        protoText.textContent = `${entry.protocol} • ${entry.role} • ${formatBytes(entry.payloadBytes)}${sendShort ? ` • ${sendShort}` : ''}${pacingTag}`;
         tdMode.append(modeBadge, protoText);
 
         // Peak msg/s
@@ -298,7 +317,10 @@ function renderHistoryTable() {
         // p99 at optimal
         const tdP99 = document.createElement('td');
         tdP99.className = 'num-col mono-cell';
-        tdP99.textContent = formatMicros(entry.p99AtOptimalMicros);
+        tdP99.textContent = formatMicros(entry.p99AtOptimalMicros, wallClockMs, entry.peakMsgPerSec > 0);
+        if (wallClockMs) {
+            tdP99.title = 'Wall-clock JMSTimestamp transit (whole ms, clock-dependent)';
+        }
 
         // Row actions
         const tdActions = document.createElement('td');
@@ -415,11 +437,32 @@ async function loadAndRenderWorkspace() {
         if (jsonBtn) jsonBtn.hidden = !singleExportVisible;
 
         syncChartToolbarButtons(loaded.length);
+        renderComparisonMethodologyNotice(loaded);
         renderHeaderAndKpis(loaded);
         renderChart(loaded);
         renderStepTable(loaded);
     } catch (err) {
         showBanner('Failed loading run report details: ' + err.message, true);
+    }
+}
+
+/**
+ * Alerts the user when comparing runs with incompatible latency semantics
+ * (e.g., CORE async confirmationWindow vs. AMQP persistent sync send, or wall-clock RECEIVER vs. SENDER).
+ */
+function renderComparisonMethodologyNotice(reports) {
+    if (reports.length <= 1) {
+        hideBanner();
+        return;
+    }
+    const semantics = new Set(reports.map(r => describeLatencySemantics(r)));
+    const pacingModes = new Set(reports.map(r => r.workload?.pacingMode || 'CLOSED_LOOP'));
+
+    if (semantics.size > 1 || pacingModes.size > 1) {
+        const details = reports.map((r, i) => `#${i + 1}: ${describeLatencySemantics(r)}${r.workload?.pacingMode === 'OPEN_LOOP' ? ' [Open-Loop]' : ''}`).join(' vs. ');
+        showBanner(`Methodology note — Compared runs measure different latency semantics (${details}). Compare latency deltas with care; throughput (msg/s) remains directly comparable.`, false);
+    } else {
+        hideBanner();
     }
 }
 
@@ -435,6 +478,8 @@ function renderHeaderAndKpis(reports) {
         const r = reports[0];
         const broker = r.broker || {};
         const workload = r.workload || {};
+        const wallClockMs = isWallClockMs(r);
+        const hasTraffic = (r.highlights?.peakMsgPerSec || 0) > 0;
         const brokerName = getReportBrokerName(r);
         const brokerTypeLabel = BROKER_TYPE_LABELS[broker.brokerType] || broker.brokerType || 'Broker';
         const queues = workload.queues || 1;
@@ -442,22 +487,33 @@ function renderHeaderAndKpis(reports) {
         const envInfo = workload.xsdEnabled ? 'XSD XML' : 'Raw Payload';
         const txInfo = workload.transacted ? 'Transacted' : 'Auto-Ack';
         const persistInfo = workload.persistent ? 'Persistent' : 'Non-Persistent';
+        const semanticsInfo = describeLatencySemantics(r);
+        const pacingInfo = workload.pacingMode === 'OPEN_LOOP'
+            ? `Open-Loop (${formatRate(workload.targetRateMsgPerSec)} msg/s)`
+            : 'Closed-Loop';
 
         titleEl.textContent = `${brokerName} — ${cleanLegacySweepLabel(r.label || r.runId)}`;
-        subEl.textContent = `${brokerTypeLabel} (${broker.protocol || 'JMS'}) • ${workload.role} • ${queuesLabel} • ${formatBytes(workload.payloadBytes)} ${envInfo} • ${persistInfo}, ${txInfo} • URI: ${broker.maskedEffectiveUri || '—'}`;
+        subEl.textContent = `${brokerTypeLabel} (${broker.protocol || 'JMS'}) • ${workload.role} • ${queuesLabel} • ${formatBytes(workload.payloadBytes)} ${envInfo} • ${persistInfo}, ${txInfo} • ${semanticsInfo} • ${pacingInfo} • URI: ${broker.maskedEffectiveUri || '—'}`;
 
         const hasBottleneck = (r.stepSummaries || []).some(s => s.clientBottleneck);
         const totalReconnects = (r.stepSummaries || []).reduce((acc, s) => acc + (s.reconnectCount || 0), 0);
 
         const optSelectedLat = getOptimalLatencyMicros(r, latencyPercentile);
         const optP50 = getOptimalLatencyMicros(r, 'p50');
+        const optP95 = getOptimalLatencyMicros(r, 'p95');
         const optP99 = getOptimalLatencyMicros(r, 'p99');
+
+        const secondaryPercentiles = latencyPercentile === 'p99'
+            ? `p50: ${formatMicros(optP50, wallClockMs, hasTraffic)} • p95: ${formatMicros(optP95, wallClockMs, hasTraffic)}`
+            : (latencyPercentile === 'p50'
+                ? `p95: ${formatMicros(optP95, wallClockMs, hasTraffic)} • p99: ${formatMicros(optP99, wallClockMs, hasTraffic)}`
+                : `p50: ${formatMicros(optP50, wallClockMs, hasTraffic)} • p99: ${formatMicros(optP99, wallClockMs, hasTraffic)}`);
 
         kpiGrid.append(
             buildKpiCard(
                 'PEAK THROUGHPUT',
                 `${formatRate(r.highlights?.peakMsgPerSec)} msg/s`,
-                `Mode: ${r.mode === 'THREAD_SWEEP' ? 'Stepped Benchmark' : 'Single Run'}`
+                `Mode: ${r.mode === 'THREAD_SWEEP' ? 'Stepped Benchmark' : 'Single Run'} (${pacingInfo})`
             ),
             buildKpiCard(
                 'OPTIMAL CONCURRENCY',
@@ -466,8 +522,10 @@ function renderHeaderAndKpis(reports) {
             ),
             buildKpiCard(
                 `LATENCY @ OPTIMAL (${pctMeta.short.toUpperCase()})`,
-                formatMicros(optSelectedLat),
-                `p50: ${formatMicros(optP50)} • p99: ${formatMicros(optP99)}`
+                formatMicros(optSelectedLat, wallClockMs, hasTraffic),
+                secondaryPercentiles,
+                false,
+                semanticsInfo
             ),
             buildKpiCard(
                 'RESILIENCE & CLIENT LOAD',
@@ -491,6 +549,8 @@ function renderHeaderAndKpis(reports) {
         const color = RUN_COLORS[idx % RUN_COLORS.length];
         const broker = r.broker || {};
         const workload = r.workload || {};
+        const wallClockMs = isWallClockMs(r);
+        const hasTraffic = (r.highlights?.peakMsgPerSec || 0) > 0;
         const brokerName = getReportBrokerName(r);
         const brokerTypeLabel = BROKER_TYPE_LABELS[broker.brokerType] || broker.brokerType || 'Broker';
         const runLat = getOptimalLatencyMicros(r, latencyPercentile);
@@ -507,12 +567,12 @@ function renderHeaderAndKpis(reports) {
         }
 
         const optConcurrency = formatRoleConcurrency(r.highlights?.optimalThreads || 1, workload.role, r.mode);
-        const workloadSummary = `${cleanLegacySweepLabel(r.label || r.runId)} • ${brokerTypeLabel} (${broker.protocol || 'JMS'}) • Opt: ${optConcurrency}`;
+        const workloadSummary = `${cleanLegacySweepLabel(r.label || r.runId)} • ${brokerTypeLabel} (${broker.protocol || 'JMS'}) • ${describeLatencySemantics(r)} • Opt: ${optConcurrency}`;
 
         const card = buildKpiCard(
             `#${idx + 1} ${brokerName}`,
             `${formatRate(r.highlights?.peakMsgPerSec)} msg/s`,
-            `${pctMeta.short}: ${formatMicros(runLat)} • ${deltaText}`,
+            `${pctMeta.short}: ${formatMicros(runLat, wallClockMs, hasTraffic)} • ${deltaText}`,
             false,
             workloadSummary
         );
@@ -603,8 +663,8 @@ function buildSweepScalingChart(canvas, reports, focus, bgPlugin) {
     const datasets = [];
 
     if (focus === 'latency' && reports.length === 1) {
-        // Single Stepped Benchmark in dedicated Latency view: plot p50 + p95 + p99 fan together
         const r = reports[0];
+        const wallClockMs = isWallClockMs(r);
         const byThr = new Map((r.stepSummaries || []).map(s => [s.threads, s]));
         const fanConfig = [
             { key: 'p50', label: 'p50 Median (ms)', color: '#22c55e', dash: [] },
@@ -617,7 +677,10 @@ function buildSweepScalingChart(canvas, reports, focus, bgPlugin) {
             datasets.push({
                 label: cfg.label,
                 yAxisID: 'yLatency',
-                data: allThreads.map(t => microsToChartMs(getStepLatencyMicros(byThr.get(t), cfg.key))),
+                data: allThreads.map(t => {
+                    const step = byThr.get(t);
+                    return microsToChartMs(getStepLatencyMicros(step, cfg.key), wallClockMs, (step?.primaryMsgPerSec || 0) > 0);
+                }),
                 borderColor: cfg.color,
                 backgroundColor: cfg.color + '18',
                 fill: cfg.key === 'p50',
@@ -630,6 +693,7 @@ function buildSweepScalingChart(canvas, reports, focus, bgPlugin) {
     } else {
         reports.forEach((r, idx) => {
             const color = RUN_COLORS[idx % RUN_COLORS.length];
+            const wallClockMs = isWallClockMs(r);
             const runTitle = describeRunForLegend(r, idx, reports);
             const byThr = new Map((r.stepSummaries || []).map(s => [s.threads, s]));
 
@@ -659,7 +723,10 @@ function buildSweepScalingChart(canvas, reports, focus, bgPlugin) {
                 datasets.push({
                     label: `${runTitle} — ${pctMeta.short} (ms)`,
                     yAxisID: 'yLatency',
-                    data: allThreads.map(t => microsToChartMs(getStepLatencyMicros(byThr.get(t), latencyPercentile))),
+                    data: allThreads.map(t => {
+                        const step = byThr.get(t);
+                        return microsToChartMs(getStepLatencyMicros(step, latencyPercentile), wallClockMs, (step?.primaryMsgPerSec || 0) > 0);
+                    }),
                     borderColor: reports.length === 1 && !latOnly ? '#ff9800' : color,
                     backgroundColor: color + '1a',
                     fill: false,
@@ -672,6 +739,11 @@ function buildSweepScalingChart(canvas, reports, focus, bgPlugin) {
         });
     }
 
+    const singleWallClock = reports.length === 1 && isWallClockMs(reports[0]);
+    const latencyAxis = singleWallClock
+        ? `${pctMeta.short} Transit (ms, wall-clock)`
+        : (focus === 'latency' && reports.length === 1 ? 'Latency Percentiles (ms)' : pctMeta.axisLabel);
+
     return new window.Chart(canvas, {
         type: 'line',
         plugins: [bgPlugin],
@@ -681,7 +753,7 @@ function buildSweepScalingChart(canvas, reports, focus, bgPlugin) {
         },
         options: buildChartOptions(
             'Throughput (msg/s)',
-            focus === 'latency' && reports.length === 1 ? 'Latency Percentiles (ms)' : pctMeta.axisLabel,
+            latencyAxis,
             focus,
             items => {
                 const idx = items[0]?.dataIndex;
@@ -728,7 +800,10 @@ function buildSingleStepBarChart(canvas, reports, focus, bgPlugin) {
             datasets.push({
                 label: cfg.label,
                 yAxisID: 'yLatency',
-                data: reports.map(r => microsToChartMs(getStepLatencyMicros(r.stepSummaries?.[0], cfg.key)) ?? 0),
+                data: reports.map(r => {
+                    const s = r.stepSummaries?.[0];
+                    return microsToChartMs(getStepLatencyMicros(s, cfg.key), isWallClockMs(r), (s?.primaryMsgPerSec || 0) > 0) ?? 0;
+                }),
                 backgroundColor: cfg.color + 'cc',
                 borderColor: cfg.color,
                 borderWidth: 1.5
@@ -747,7 +822,10 @@ function buildSingleStepBarChart(canvas, reports, focus, bgPlugin) {
             {
                 label: `${pctMeta.short} Latency (ms)`,
                 yAxisID: 'yLatency',
-                data: reports.map(r => microsToChartMs(getStepLatencyMicros(r.stepSummaries?.[0], latencyPercentile)) ?? 0),
+                data: reports.map(r => {
+                    const s = r.stepSummaries?.[0];
+                    return microsToChartMs(getStepLatencyMicros(s, latencyPercentile), isWallClockMs(r), (s?.primaryMsgPerSec || 0) > 0) ?? 0;
+                }),
                 backgroundColor: '#ff9800cc',
                 borderColor: '#ff9800',
                 borderWidth: 1.5
@@ -775,6 +853,7 @@ function buildTimelineChart(canvas, reports, focus, bgPlugin) {
 
     if (reports.length === 1) {
         const r = reports[0];
+        const wallClockMs = isWallClockMs(r);
         const tl = r.timeline || [];
 
         if (focus === 'throughput' || focus === 'both') {
@@ -805,7 +884,7 @@ function buildTimelineChart(canvas, reports, focus, bgPlugin) {
             datasets.push({
                 label: `${pctMeta.short} Latency (ms)`,
                 yAxisID: 'yLatency',
-                data: tl.map(t => microsToChartMs(getStepLatencyMicros(t, latencyPercentile))),
+                data: tl.map(t => microsToChartMs(getStepLatencyMicros(t, latencyPercentile), wallClockMs, (t.recvPerSec || 0) > 0)),
                 borderColor: '#ff9800',
                 borderDash: [5, 4],
                 borderWidth: 1.7,
@@ -821,7 +900,7 @@ function buildTimelineChart(canvas, reports, focus, bgPlugin) {
                 datasets.push({
                     label: cfg.label,
                     yAxisID: 'yLatency',
-                    data: tl.map(t => microsToChartMs(getStepLatencyMicros(t, cfg.key))),
+                    data: tl.map(t => microsToChartMs(getStepLatencyMicros(t, cfg.key), wallClockMs, (t.recvPerSec || 0) > 0)),
                     borderColor: cfg.color,
                     borderDash: cfg.dash,
                     borderWidth: cfg.key === latencyPercentile ? 2.4 : 1.5,
@@ -833,6 +912,7 @@ function buildTimelineChart(canvas, reports, focus, bgPlugin) {
     } else {
         reports.forEach((r, idx) => {
             const color = RUN_COLORS[idx % RUN_COLORS.length];
+            const wallClockMs = isWallClockMs(r);
             const runTitle = describeRunForLegend(r, idx, reports);
             const tl = r.timeline || [];
             const role = r.workload?.role || 'BOTH';
@@ -862,7 +942,9 @@ function buildTimelineChart(canvas, reports, focus, bgPlugin) {
                     yAxisID: 'yLatency',
                     data: labels.map((_, sIdx) => {
                         const tick = tl[sIdx];
-                        return tick ? microsToChartMs(getStepLatencyMicros(tick, latencyPercentile)) : null;
+                        return tick
+                            ? microsToChartMs(getStepLatencyMicros(tick, latencyPercentile), wallClockMs, (tick.recvPerSec || 0) > 0)
+                            : null;
                     }),
                     borderColor: color,
                     borderDash: latOnly ? [] : [5, 4],
@@ -874,13 +956,18 @@ function buildTimelineChart(canvas, reports, focus, bgPlugin) {
         });
     }
 
+    const singleWallClock = reports.length === 1 && isWallClockMs(reports[0]);
+    const latencyAxis = singleWallClock
+        ? `${pctMeta.short} Transit (ms, wall-clock)`
+        : (focus === 'latency' && reports.length === 1 ? 'Latency Percentiles (ms)' : pctMeta.axisLabel);
+
     return new window.Chart(canvas, {
         type: 'line',
         plugins: [bgPlugin],
         data: { labels, datasets },
         options: buildChartOptions(
             'Rate (msg/s)',
-            focus === 'latency' && reports.length === 1 ? 'Latency Percentiles (ms)' : pctMeta.axisLabel,
+            latencyAxis,
             focus,
             items => {
                 const secIdx = items[0]?.dataIndex;
@@ -971,7 +1058,10 @@ function renderStepTable(reports) {
     if (reports.length === 1) {
         const r = reports[0];
         const role = r.workload?.role || 'BOTH';
-        titleEl.textContent = 'Step-by-Step Telemetry Breakdown';
+        const wallClockMs = isWallClockMs(r);
+        titleEl.textContent = wallClockMs
+            ? 'Step-by-Step Telemetry Breakdown — Transit Latency in Whole ms (Wall-Clock)'
+            : `Step-by-Step Telemetry Breakdown — ${describeLatencySemantics(r)}`;
 
         const hr = document.createElement('tr');
         ['Step', 'Concurrency', 'Max Conns', 'Primary msg/s', 'Sent/s', 'Recv/s', 'MB/s',
@@ -986,6 +1076,7 @@ function renderStepTable(reports) {
         (r.stepSummaries || []).forEach(s => {
             const tr = document.createElement('tr');
             const isOpt = s.threads === r.highlights?.optimalThreads && (r.stepSummaries || []).length > 1;
+            const hasTraffic = (s.primaryMsgPerSec || 0) > 0;
             if (isOpt) tr.classList.add('results-row-optimal');
 
             const vals = [
@@ -996,10 +1087,10 @@ function renderStepTable(reports) {
                 formatRate(s.avgSentPerSec),
                 formatRate(s.avgRecvPerSec),
                 s.avgMbPerSec.toFixed(2),
-                formatMicros(s.p50Micros),
-                formatMicros(s.p95Micros),
-                formatMicros(s.p99Micros),
-                formatMicros(s.p999Micros),
+                formatMicros(s.p50Micros, wallClockMs, hasTraffic),
+                formatMicros(s.p95Micros, wallClockMs, hasTraffic),
+                formatMicros(s.p99Micros, wallClockMs, hasTraffic),
+                formatMicros(s.p999Micros, wallClockMs, hasTraffic),
                 s.totalErrors,
                 s.reconnectCount,
                 `${s.avgClientCpuPct.toFixed(1)}%${s.clientBottleneck ? ' ⚠' : ''}`
@@ -1023,7 +1114,6 @@ function renderStepTable(reports) {
         return;
     }
 
-    // Multi-run Stepped Benchmark Comparison Pivot Table
     const pctMeta = LATENCY_META[latencyPercentile];
     titleEl.textContent = `Side-by-Side Step Comparison (Throughput & ${pctMeta.short})`;
 
@@ -1034,7 +1124,7 @@ function renderStepTable(reports) {
 
     reports.forEach((r, idx) => {
         const brokerShort = truncateText(getReportBrokerName(r), 20);
-        const fullTooltip = `#${idx + 1} ${getReportBrokerName(r)} (${r.broker?.protocol || 'JMS'}) — ${cleanLegacySweepLabel(r.label || r.runId)} • ${r.broker?.maskedEffectiveUri || ''}`;
+        const fullTooltip = `#${idx + 1} ${getReportBrokerName(r)} (${r.broker?.protocol || 'JMS'}) — ${describeLatencySemantics(r)} • ${cleanLegacySweepLabel(r.label || r.runId)} • ${r.broker?.maskedEffectiveUri || ''}`;
 
         const thRate = document.createElement('th');
         thRate.className = 'num-col';
@@ -1067,6 +1157,7 @@ function renderStepTable(reports) {
         const baseLat = getStepLatencyMicros(baseStep, latencyPercentile);
 
         reports.forEach((r, idx) => {
+            const wallClockMs = isWallClockMs(r);
             const step = (r.stepSummaries || []).find(s => s.threads === t);
             const tdRate = document.createElement('td');
             tdRate.className = 'num-col mono-cell';
@@ -1087,7 +1178,7 @@ function renderStepTable(reports) {
                 tdRate.textContent = rateText;
 
                 const stepLat = getStepLatencyMicros(step, latencyPercentile);
-                let latText = formatMicros(stepLat);
+                let latText = formatMicros(stepLat, wallClockMs, (step.primaryMsgPerSec || 0) > 0);
                 if (idx > 0 && baseLat > 0 && stepLat > 0) {
                     const latPct = ((stepLat - baseLat) / baseLat) * 100.0;
                     const sign = latPct >= 0 ? '+' : '';
@@ -1122,6 +1213,8 @@ function renderSingleRunsComparisonTable(reports, titleEl, thead, tbody) {
     reports.forEach((r, idx) => {
         const s = r.stepSummaries?.[0];
         if (!s) return;
+        const wallClockMs = isWallClockMs(r);
+        const hasTraffic = (s.primaryMsgPerSec || 0) > 0;
 
         const tr = document.createElement('tr');
 
@@ -1138,7 +1231,7 @@ function renderSingleRunsComparisonTable(reports, titleEl, thead, tbody) {
         const protoSub = document.createElement('div');
         protoSub.className = 'profile-sub';
         const brokerTypeLabel = BROKER_TYPE_LABELS[r.broker?.brokerType] || r.broker?.brokerType || 'Broker';
-        protoSub.textContent = `${brokerTypeLabel} • ${r.broker?.protocol || 'JMS'}`;
+        protoSub.textContent = `${brokerTypeLabel} • ${r.broker?.protocol || 'JMS'} • ${describeLatencySemantics(r)}`;
         tdBroker.append(brokerDiv, protoSub);
         tr.appendChild(tdBroker);
 
@@ -1165,11 +1258,11 @@ function renderSingleRunsComparisonTable(reports, titleEl, thead, tbody) {
             { text: formatRate(s.primaryMsgPerSec) },
             { text: rateDelta, color: rateColor },
             { text: s.avgMbPerSec.toFixed(2) },
-            { text: formatMicros(s.p50Micros) },
-            { text: formatMicros(s.p95Micros) },
-            { text: formatMicros(s.p99Micros) },
+            { text: formatMicros(s.p50Micros, wallClockMs, hasTraffic) },
+            { text: formatMicros(s.p95Micros, wallClockMs, hasTraffic) },
+            { text: formatMicros(s.p99Micros, wallClockMs, hasTraffic) },
             { text: latDelta, color: latColor },
-            { text: formatMicros(s.p999Micros) },
+            { text: formatMicros(s.p999Micros, wallClockMs, hasTraffic) },
             { text: `${s.avgClientCpuPct.toFixed(1)}%${s.clientBottleneck ? ' ⚠' : ''}`,
               color: s.clientBottleneck ? '#f97316' : '' }
         ];
@@ -1251,6 +1344,41 @@ function createActionBtn(label, danger, onClick) {
     btn.textContent = label;
     btn.addEventListener('click', onClick);
     return btn;
+}
+
+function isWallClockMs(reportOrEntry) {
+    if (!reportOrEntry) return false;
+    const unit = reportOrEntry.workload?.latencyUnit || reportOrEntry.latencyUnit;
+    if (unit) {
+        return String(unit).toLowerCase() === 'ms';
+    }
+    const role = reportOrEntry.workload?.role || reportOrEntry.role;
+    return String(role || '').toUpperCase() === 'RECEIVER';
+}
+
+function describeLatencySemantics(report) {
+    const metric = report?.workload?.latencyMetric;
+    const sendMode = report?.broker?.effectiveSendMode;
+    const role = String(report?.workload?.role || 'BOTH').toUpperCase();
+
+    if (metric === 'JMS_TIMESTAMP_TRANSIT_WALLCLOCK_MS' || role === 'RECEIVER') {
+        return 'Transit (ms, clock-dependent)';
+    }
+    if (metric === 'REQUEST_REPLY_RTT_US' || role === 'REQUESTER') {
+        return 'Request-Reply RTT';
+    }
+    if (metric === 'RESPONDER_REPLY_SEND_US' || role === 'RESPONDER') {
+        return 'Responder Reply Send';
+    }
+    if (metric === 'IN_JVM_TRANSIT_NANOTIME_US') {
+        return 'In-JVM E2E Transit';
+    }
+    if (sendMode && SEND_MODE_LABELS[sendMode]) {
+        return `Send (${SEND_MODE_LABELS[sendMode]})`;
+    }
+    return report?.workload?.transacted
+        ? 'Send (Sync TX Commit)'
+        : (report?.workload?.persistent !== false ? 'Send (Persistent)' : 'Send (Non-Persistent)');
 }
 
 function getReportBrokerName(report) {
@@ -1343,8 +1471,10 @@ function formatRoleConcurrency(count, role, mode) {
 function getStepLatencyMicros(stepOrTick, pctKey = latencyPercentile) {
     if (!stepOrTick) return 0;
     const field = LATENCY_META[pctKey]?.field || 'p95Micros';
-    const val = Number(stepOrTick[field] || 0);
-    if (val > 0) return val;
+    const raw = stepOrTick[field];
+    if (raw !== undefined && raw !== null) {
+        return Number(raw);
+    }
     return Number(stepOrTick.p99Micros || 0);
 }
 
@@ -1355,12 +1485,21 @@ function getOptimalLatencyMicros(report, pctKey = latencyPercentile) {
     if (optStep) {
         return getStepLatencyMicros(optStep, pctKey);
     }
+    if (pctKey === 'p95' && report.highlights?.p95AtOptimalMicros !== undefined && report.highlights?.p95AtOptimalMicros !== null) {
+        return Number(report.highlights.p95AtOptimalMicros);
+    }
     return pctKey === 'p99' ? Number(report.highlights?.p99AtOptimalMicros || 0) : 0;
 }
 
-function microsToChartMs(micros) {
-    if (!micros || micros <= 0) return null;
-    return Number((micros / 1000.0).toFixed(3));
+function microsToChartMs(micros, wallClockMs = false, hasTraffic = false) {
+    if (micros === null || micros === undefined || Number.isNaN(Number(micros))) return null;
+    const num = Number(micros);
+    if (wallClockMs) {
+        if (num < 0 || (num === 0 && !hasTraffic)) return null;
+        return Math.round(num / 1000.0);
+    }
+    if (num <= 0) return null;
+    return Number((num / 1000.0).toFixed(3));
 }
 
 function truncateText(str, maxLen) {
@@ -1394,9 +1533,15 @@ function formatRate(rate) {
     return Number(rate || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
 }
 
-function formatMicros(micros) {
-    if (!micros || micros <= 0) return '—';
-    return `${(micros / 1000.0).toFixed(2)} ms`;
+function formatMicros(micros, wallClockMs = false, hasTraffic = false) {
+    if (micros === null || micros === undefined || Number.isNaN(Number(micros))) return '—';
+    const num = Number(micros);
+    if (wallClockMs) {
+        if (num < 0 || (num === 0 && !hasTraffic)) return '—';
+        return `${Math.round(num / 1000.0)} ms`;
+    }
+    if (num <= 0) return '—';
+    return `${(num / 1000.0).toFixed(2)} ms`;
 }
 
 function showBanner(msg, isError) {
