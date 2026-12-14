@@ -31,6 +31,22 @@ Designed for integration architects, platform engineers, and middleware teams, M
 - **Zero-Trust Security & Compliance Hardening:** Shell-less **Distroless Java 25** runtime (`UID:GID 65532:65532`), immutable `0444` binaries, `readOnlyRootFilesystem` compatibility, **AES-256-GCM** encrypted credentials at rest, zero-config **SSRF & transport scheme guard**, **CycloneDX SBOM** (`/app/sbom.cdx.json`), and rotating NDJSON **SIEM audit logging** (`/data/audit.log`).
 
 ---
+### 30-Second Local Sandbox (Zero-Config Demo)
+
+Don't have a test broker running yet? Spin up a local **Apache Artemis** broker alongside a hardened **MQ Benchmarker v0.7.0** instance in two commands:
+
+```bash
+curl -sSLO [https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml](https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml)
+docker compose -f docker-compose.demo.yml up -d
+```
+
+1. Open **MQ Benchmarker** at `http://localhost:8080` (`admin` / `benchmark`).
+2. Click **Start Benchmark** right away — the built-in **Local Artemis (CORE)** (`tcp://localhost:61616`) and **Local Artemis (AMQP 1.0)** (`amqp://localhost:5672`) profiles connect out of the box so you can run a stepped sweep and compare both protocols side-by-side.
+3. *(Optional)* Inspect live queues and consumers in the **Artemis Console** at `http://localhost:8161/console` (`artemis` / `artemis`).
+4. Tear down containers and the demo volume when finished:
+   ```bash
+   docker compose -f docker-compose.demo.yml down -v
+   ```
 
 ## Quick Start
 

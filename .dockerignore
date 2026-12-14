@@ -7,3 +7,4 @@ data/
 docs/
 target/
 LICENSE
+docker-compose*.yml
