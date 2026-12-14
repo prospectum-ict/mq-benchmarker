@@ -1,5 +1,6 @@
 # MQ Benchmarker
 
+[![Website](https://img.shields.io/badge/Website-mqbenchmarker.com-0a7ea4)](https://mqbenchmarker.com)
 [![Release](https://img.shields.io/github/v/release/prospectum-ict/mq-benchmarker?logo=github)](https://github.com/prospectum-ict/mq-benchmarker/releases)
 [![Container](https://img.shields.io/badge/ghcr.io-prospectum--ict%2Fmq--benchmarker-0090c3?logo=docker)](https://github.com/prospectum-ict/mq-benchmarker/pkgs/container/mq-benchmarker)
 [![Java](https://img.shields.io/badge/Java-25_LTS-orange?logo=openjdk)](https://adoptium.net/)
@@ -10,6 +11,8 @@
 **MQ Benchmarker** is a self-contained, security-hardened capacity analytics and HA/failover load-testing platform for enterprise message brokers.
 
 Designed for integration architects, platform engineers, and middleware teams, MQ Benchmarker combines deterministic multi-connection traffic generation with automated **Stepped Benchmarks**, **side-by-side run comparison**, **live client URI & failover tuning**, **reusable JMS headers**, and **strict XSD-validated XML message envelopes**—packaged in a rootless, read-only-ready **Google Distroless Java 25** container aligned with **NIS2, DORA, and EU CRA** requirements.
+
+[**Website**](https://mqbenchmarker.com) · [**30-Second Local Sandbox**](#30-second-local-sandbox-zero-config-demo) · [**Discussions**](https://github.com/prospectum-ict/mq-benchmarker/discussions) · [**Contributing**](.github/CONTRIBUTING.md) · [**Security Policy**](SECURITY.md)
 
 ![MQ Benchmarker — Live Throughput, Failover & Telemetry](docs/screenshots/benchmark-running.png)
 
@@ -47,6 +50,8 @@ docker compose -f docker-compose.demo.yml up -d
    ```bash
    docker compose -f docker-compose.demo.yml down -v
    ```
+
+---
 
 ## Quick Start
 
@@ -305,9 +310,9 @@ docker build -t mq-benchmarker:0.7.0 .
 
 ## Editions: Community vs. Enterprise
 
-**MQ Benchmarker Community Edition** (this repository) is 100% open-source under the Apache 2.0 License[cite: 1]. It provides everything an individual engineer or integration architect needs for interactive broker capacity sizing, saturation discovery, and HA/failover verification—backed by full zero-trust container hardening out of the box.
+**MQ Benchmarker Community Edition** (this repository) is 100% open-source under the [Apache 2.0 License](LICENSE). It provides everything an individual engineer or integration architect needs for interactive broker capacity sizing, saturation discovery, and HA/failover verification—backed by full zero-trust container hardening out of the box.
 
-For organizations requiring multi-team governance, automated CI/CD quality gates, or multi-node load generation, **Prospectum-ICT B.V.**[cite: 1] offers **MQ Benchmarker Plus**:
+For organizations requiring multi-team governance, automated CI/CD quality gates, or multi-node load generation, **Prospectum-ICT B.V.** offers **MQ Benchmarker Enterprise**:
 
 | Capability | Community Edition (Apache 2.0) | Enterprise Edition (Commercial) |
 | :--- | :--- | :--- |
@@ -318,7 +323,17 @@ For organizations requiring multi-team governance, automated CI/CD quality gates
 | **Observability & Storage** | Local `/data` persistence, NDJSON `audit.log` & 2-run comparison | **PostgreSQL run history**, long-term baseline trending, **OpenTelemetry / Prometheus** exporters & SIEM webhooks |
 | **Compliance & Support** | PNG / CSV / JSON evidence export & GitHub community support | **Signed PDF Executive & DORA Resilience Reports** (SLA pass/fail) & commercial SLA support |
 
-Interested in **MQ Benchmarker Enterprise**, early access, or dedicated broker performance assessments? Contact **Prospectum-ICT B.V.** via [prospectum-ict.nl](https://prospectum-ict.nl)[cite: 1].
+Interested in **MQ Benchmarker Enterprise**, early access pilots, or dedicated broker performance assessments? Visit **[mqbenchmarker.com](https://mqbenchmarker.com)** or contact **`enterprise@mqbenchmarker.com`**.
+
+---
+
+## Community, Support & Contact
+
+- **Questions, Ideas & Roadmap:** Join the conversation in [GitHub Discussions](https://github.com/prospectum-ict/mq-benchmarker/discussions).
+- **Bug Reports & Feature Requests:** Open a structured report via [GitHub Issues](https://github.com/prospectum-ict/mq-benchmarker/issues).
+- **Contributing & Code of Conduct:** Read the [Contributing Guide](.github/CONTRIBUTING.md) and [Code of Conduct](.github/CODE_OF_CONDUCT.md), or reach the maintainers at **`community@mqbenchmarker.com`**.
+- **Security Vulnerabilities:** **Do not open a public issue.** Report suspected vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/prospectum-ict/mq-benchmarker/security/advisories/new) or email **`security@mqbenchmarker.com`** (see [SECURITY.md](SECURITY.md)).
+- **Enterprise & Commercial Inquiries:** Email **`enterprise@mqbenchmarker.com`** or visit [prospectum-ict.nl](https://prospectum-ict.nl).
 
 ## License
 
