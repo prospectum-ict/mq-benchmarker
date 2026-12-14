@@ -75,19 +75,27 @@ MSYS_NO_PATHCONV=1 "$CONTAINER_CLI" run -d \
     "$IMAGE_TAG" >/dev/null
 
 WEAK_EXITED=false
-for _ in {1..15}; do
-    STATE="$("$CONTAINER_CLI" inspect -f '{{.State.Running}}' "$WEAK_CONTAINER_NAME" 2>/dev/null || echo "false")"
-    if [[ "$STATE" == "false" ]]; then
+WEAK_STATUS="unknown"
+for _ in {1..45}; do
+    WEAK_STATUS="$("$CONTAINER_CLI" inspect -f '{{.State.Status}}' "$WEAK_CONTAINER_NAME" 2>/dev/null || echo "missing")"
+    if [[ "$WEAK_STATUS" == "exited" || "$WEAK_STATUS" == "dead" ]]; then
         WEAK_EXITED=true
         break
     fi
     sleep 1
 done
 
-if [[ "$WEAK_EXITED" == "true" ]] && "$CONTAINER_CLI" logs "$WEAK_CONTAINER_NAME" 2>&1 | grep -q "WEAK_DEFAULT_CREDENTIALS"; then
-    pass "Container refuses to start with default admin password unless APP_ALLOW_INSECURE_DEFAULTS=true"
+WEAK_EXIT_CODE="$("$CONTAINER_CLI" inspect -f '{{.State.ExitCode}}' "$WEAK_CONTAINER_NAME" 2>/dev/null || echo "0")"
+# Capture full logs into a variable first to prevent SIGPIPE (exit 141) under 'set -o pipefail'
+WEAK_LOGS="$("$CONTAINER_CLI" logs "$WEAK_CONTAINER_NAME" 2>&1 || true)"
+
+if [[ "$WEAK_EXITED" == "true" && "$WEAK_EXIT_CODE" != "0" ]] && grep -Fq "WEAK_DEFAULT_CREDENTIALS" <<<"$WEAK_LOGS"; then
+    pass "Container refuses to start with default admin password (exit=${WEAK_EXIT_CODE}) unless APP_ALLOW_INSECURE_DEFAULTS=true"
 else
-    fail "Container did not fail-fast when started with default admin password"
+    fail "Container did not fail-fast when started with default admin password (status=${WEAK_STATUS}, exit=${WEAK_EXIT_CODE})"
+    echo "---- Diagnostic logs from ${WEAK_CONTAINER_NAME} ----"
+    echo "$WEAK_LOGS"
+    echo "-----------------------------------------------------"
 fi
 "$CONTAINER_CLI" rm -f "$WEAK_CONTAINER_NAME" >/dev/null 2>&1 || true
 
@@ -130,13 +138,13 @@ else
 fi
 
 INSPECT_JSON="$("$CONTAINER_CLI" inspect "$CONTAINER_NAME")"
-if echo "$INSPECT_JSON" | grep -q '"65532:65532"'; then
+if grep -Fq '"65532:65532"' <<<"$INSPECT_JSON"; then
     pass "Container runs explicitly as non-root UID:GID 65532:65532"
 else
     fail "UID:GID 65532:65532 not found in container configuration"
 fi
 
-if echo "$INSPECT_JSON" | grep -q '"ReadonlyRootfs": true'; then
+if grep -Fq '"ReadonlyRootfs": true' <<<"$INSPECT_JSON"; then
     pass "Application starts cleanly with ReadonlyRootfs=true"
 else
     fail "ReadonlyRootfs is not enabled"
@@ -151,7 +159,7 @@ fi
 
 echo "==> 3. Verifying Actuator exposure & information leakage prevention..."
 HEALTH_BODY="$(curl -s "${BASE_URL}/actuator/health")"
-if echo "$HEALTH_BODY" | grep -q '"UP"' && ! echo "$HEALTH_BODY" | grep -qiE 'diskSpace|components'; then
+if grep -Fq '"UP"' <<<"$HEALTH_BODY" && ! grep -qiE 'diskSpace|components' <<<"$HEALTH_BODY"; then
     pass "/actuator/health reports UP without leaking internal component details (${HEALTH_BODY})"
 else
     fail "/actuator/health leaks internal details: ${HEALTH_BODY}"
@@ -170,7 +178,7 @@ HEADERS="$(curl -sI "${BASE_URL}/login.html" | tr -d '\r')"
 check_header() {
     local label="$1"
     local pattern="$2"
-    if echo "$HEADERS" | grep -qiE "$pattern"; then
+    if grep -qiE "$pattern" <<<"$HEADERS"; then
         pass "Header present: ${label}"
     else
         fail "Header missing or mismatched: ${label}"
