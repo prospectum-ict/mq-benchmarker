@@ -40,7 +40,7 @@ Designed for integration architects, platform engineers, and middleware teams, M
 Don't have a test broker running yet? Spin up a localhost-bound **Apache Artemis** broker alongside a hardened **MQ Benchmarker v0.7.2** instance in two commands:
 
 ```bash
-curl -sSLO [https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml](https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml)
+curl -sSLO https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml
 docker compose -f docker-compose.demo.yml up -d
 ```
 

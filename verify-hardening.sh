@@ -6,7 +6,7 @@
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     [http://www.apache.org/licenses/LICENSE-2.0](http://www.apache.org/licenses/LICENSE-2.0)
+#     http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -19,7 +19,7 @@ set -euo pipefail
 CONTAINER_CLI="${CONTAINER_CLI:-docker}"
 IMAGE_TAG="${1:-}"
 PORT="${VERIFY_PORT:-18080}"
-BASE_URL="[http://127.0.0.1](http://127.0.0.1):${PORT}"
+BASE_URL="http://127.0.0.1:${PORT}"
 CONTAINER_NAME="mq-bench-verify-$$"
 WEAK_CONTAINER_NAME="mq-bench-weak-$$"
 
@@ -304,7 +304,7 @@ assert_blocked_uri "Unbound stored Auth Profile credential exfiltration" \
 
 assert_blocked_uri "Composite failover HTTP smuggling in Broker Profile" \
     "/api/settings/broker-profiles" \
-    '{"name":"Smuggle","brokerType":"ARTEMIS","protocol":"CORE","brokerUrl":"tcp://localhost:61616","uriTuning":{"haEnabled":true,"additionalNodes":"[http://169.254.169.254:80](http://169.254.169.254:80)"}}'
+    '{"name":"Smuggle","brokerType":"ARTEMIS","protocol":"CORE","brokerUrl":"tcp://localhost:61616","uriTuning":{"haEnabled":true,"additionalNodes":"http://169.254.169.254:80"}}'
 
 echo "==> 7. Verifying /data/audit.log (NDJSON format & secret redaction)..."
 if MSYS_NO_PATHCONV=1 "$CONTAINER_CLI" cp "${CONTAINER_NAME}:/data/audit.log" "${TMP_DIR}/audit.log" >/dev/null 2>&1; then

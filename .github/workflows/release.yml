@@ -68,7 +68,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=MQ Benchmarker
             org.opencontainers.image.description=${{ env.OCI_DESCRIPTION }}
-            org.opencontainers.image.url=[https://mqbenchmarker.com](https://mqbenchmarker.com)
+            org.opencontainers.image.url=https://mqbenchmarker.com
             org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}#readme
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.vendor=Prospectum ICT B.V.
