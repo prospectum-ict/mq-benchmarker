@@ -60,7 +60,7 @@ extract_csrf() {
 }
 
 if [[ -z "$IMAGE_TAG" ]]; then
-    IMAGE_TAG="mq-benchmarker:0.7.1-verify"
+    IMAGE_TAG="mq-benchmarker:0.7.2-verify"
     echo "==> 0. Building container image (${IMAGE_TAG})..."
     "$CONTAINER_CLI" build -t "$IMAGE_TAG" .
 fi

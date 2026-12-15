@@ -1,4 +1,4 @@
-# 30-Second Local Sandbox: Apache Artemis + MQ Benchmarker v0.7.1
+# 30-Second Local Sandbox: Apache Artemis + MQ Benchmarker v0.7.2
 # Start:   docker compose -f docker-compose.demo.yml up -d
 # Cleanup: docker compose -f docker-compose.demo.yml down -v
 
@@ -21,7 +21,7 @@ services:
       retries: 12
 
   mq-benchmarker:
-    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.1
+    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
     container_name: mqbench-demo-ui
     network_mode: "service:artemis"
     depends_on:

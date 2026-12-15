@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-15
+
+### Added
+- **Configurable Per-Role Connection Cap (`Max Conn Cap`):**
+  - Added a configurable physical TCP connection ceiling per role on the *Architecture* card for stepped sweeps (defaulting to `100` connections per side), complete with a live connection-to-session multiplexing preview (e.g., `1:1 up to 100/side (200 TCP), then 5:1 session mux at 500 threads`).
+- **Contextual Inline Methodology & Tuning Tooltips (`ⓘ`):**
+  - Added inline documentation popovers across *Broker Connection*, *Architecture*, *Volume & Tuning*, *XML / XSD Message Envelope*, and *Live Statistics* explaining protocol wire behavior (such as Artemis CORE UTF-16 `TextMessage` vs. UTF-8 `BytesMessage`), acknowledgment semantics, session multiplexing, and client URI trade-offs.
+- **Upfront Sweep Duration Estimator & Synchronized Phase Countdown:**
+  - Added an upfront total runtime calculation underneath *Warmup / Step (s)* and a synchronized live countdown badge (`Step X/N • Warmup/Measure Xs • MM:SS total left`) in *Live Statistics* during active stepped sweeps.
+- **Bulk Report Management:**
+  - Added multi-select checkboxes and bulk report deletion in **Results & Compare** to clean up multiple historical benchmark reports at once.
+
+### Changed
+- **Visual Documentation & Enterprise Reference Baselines:**
+  - Updated `benchmark-running.png` and `stepped-timeline-chart.png` with remote NVMe Apache Artemis (`CORE`, `2 KB` XSD `BytesMessage`, `Sync Broker Ack`) benchmark baselines and aligned version tags across `README.md`, `SECURITY.md`, `docker-compose.demo.yml`, `verify-hardening.sh`, `.github/workflows/release.yml`, and issue templates.
+
+### Fixed
+- **1-Second Timeline Boundary Accuracy:**
+  - Eliminated artificial throughput and latency boundary spikes across 1-second telemetry ticks and step transitions on the **1s Timeline & Failover** chart.
+
 ## [0.7.1] - 2026-12-14
 
 ### Added

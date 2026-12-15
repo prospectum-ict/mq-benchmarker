@@ -20,7 +20,7 @@
                     <span id="currentUsername"></span>
                 </div>
                 <form action="/logout" method="POST" class="logout-form">
-                    <button type="submit" class="btn-logout">
+                    <button type="submit" class="btn-logout" title="End current session">
                         <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
                             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
                             <polyline points="16 17 21 12 16 7"/>
@@ -33,13 +33,13 @@
         </div>
 
         <nav class="nav-tabs" aria-label="Main navigation">
-            <button type="button" id="tabBtnBenchmark" class="nav-tab active">
+            <button type="button" id="tabBtnBenchmark" class="nav-tab active" title="Configure and run live broker benchmarks">
                 <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
                     <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
                 </svg>
                 Benchmark
             </button>
-            <button type="button" id="tabBtnResults" class="nav-tab">
+            <button type="button" id="tabBtnResults" class="nav-tab" title="Inspect, compare, export, and manage saved benchmark reports">
                 <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
                     <line x1="18" y1="20" x2="18" y2="10"/>
                     <line x1="12" y1="20" x2="12" y2="4"/>
@@ -47,7 +47,7 @@
                 </svg>
                 Results &amp; Compare
             </button>
-            <button type="button" id="tabBtnSettings" class="nav-tab">
+            <button type="button" id="tabBtnSettings" class="nav-tab" title="Manage Auth Profiles, Broker Profiles, Default Headers, and Test Sets">
                 <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
                     <circle cx="12" cy="12" r="3"/>
                     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -129,7 +129,7 @@
                     </div>
                     <div class="form-row">
                         <label for="authProfileSelect">Auth Profile</label>
-                        <select id="authProfileSelect">
+                        <select id="authProfileSelect" data-preserve-dynamic-title="true">
                             <option value="">-- Manual Credentials --</option>
                         </select>
                     </div>
@@ -174,20 +174,23 @@
                         <input type="text" id="replyQueuePattern" value="benchmark.q.{n}.REPLY">
                     </div>
                     <div class="form-row">
-                        <label for="maxConnections">Max Connections</label>
-                        <input type="number" id="maxConnections" value="20" min="1">
+                        <label for="maxConnections" id="lblMaxConnections">Max Connections</label>
+                        <input type="number" id="maxConnections" value="100" min="1" max="5000"
+                               aria-describedby="maxConnectionsHint"
+                               title="Maximum physical TCP connections per side (1..5000). Scales 1:1 with threads up to this cap; higher thread counts multiplex sessions over shared sockets.">
                     </div>
+                    <div id="maxConnectionsHint" class="field-hint"></div>
                     <div class="form-row">
                         <label for="producerThreads">Producer Threads</label>
-                        <input type="number" id="producerThreads" value="5" min="1">
+                        <input type="number" id="producerThreads" value="5" min="1" max="1000">
                     </div>
                     <div class="form-row">
                         <label for="consumerThreads">Consumer Threads</label>
-                        <input type="number" id="consumerThreads" value="10" min="1">
+                        <input type="number" id="consumerThreads" value="10" min="1" max="1000">
                     </div>
                     <div class="form-row">
                         <label for="queues">Queues</label>
-                        <input type="number" id="queues" value="2" min="1">
+                        <input type="number" id="queues" value="2" min="1" max="500">
                     </div>
                 </div>
 
@@ -239,15 +242,16 @@
                     </div>
                     <div id="divSweepSteps" class="form-row" style="display: none;">
                         <label for="sweepSteps" title="Comma-separated thread steps">Thread Steps</label>
-                        <input type="text" id="sweepSteps" value="1, 5, 10, 20, 50, 100, 200, 500">
+                        <input type="text" id="sweepSteps" value="1, 5, 10, 20, 50, 100, 250, 500">
                     </div>
                     <div id="divSweepTiming" class="form-row" style="display: none;">
                         <label for="sweepWarmupSec" title="Warmup seconds + measured duration per step">Warmup / Step (s)</label>
                         <div class="uri-dual-inputs">
-                            <input type="number" id="sweepWarmupSec" value="5" min="0" max="120" title="Warmup (s) per step">
-                            <input type="number" id="sweepMeasureSec" value="30" min="5" max="3600" title="Duration (s) per step">
+                            <input type="number" id="sweepWarmupSec" value="5" min="0" max="120" title="Unmeasured stabilization warmup (seconds) per step">
+                            <input type="number" id="sweepMeasureSec" value="30" min="5" max="3600" title="Measured duration (seconds) per step">
                         </div>
                     </div>
+                    <div id="sweepDurationHint" class="field-hint" hidden></div>
                     <div class="form-row">
                         <label for="payloadSize">Payload Size</label>
                         <select id="payloadSize">
@@ -304,7 +308,7 @@
                     <div class="form-row">
                         <label for="xmlEnvelopeEnabled">XML / XSD Envelope</label>
                         <div class="envelope-inline-control">
-                            <label class="checkbox-pill" for="xmlEnvelopeEnabled">
+                            <label class="checkbox-pill" for="xmlEnvelopeEnabled" title="Enable XSD-validated XML envelope generation">
                                 <input type="checkbox" id="xmlEnvelopeEnabled">
                                 <span id="xmlEnvelopeBadge" class="envelope-badge">Not configured</span>
                             </label>
@@ -317,11 +321,11 @@
                         </div>
                     </div>
                 </div>
-            </div>    
+            </div>
 
             <!-- Full-Width Effective Connection URI Bar -->
             <div class="effective-uri-bar">
-                <div class="effective-uri-meta">
+                <div class="effective-uri-meta" data-help-key="effectiveUriBar">
                     <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
                         <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
@@ -329,20 +333,20 @@
                     <span class="effective-uri-title">Effective URI</span>
                     <span id="effectiveUriProtocolBadge" class="broker-badge">CORE</span>
                 </div>
-                <code id="effectiveUriPreview" class="effective-uri-code">tcp://localhost:61616</code>
+                <code id="effectiveUriPreview" class="effective-uri-code" title="Sanitized driver connection URI">tcp://localhost:61616</code>
                 <div class="effective-uri-actions">
                     <span id="effectiveUriWarning" class="uri-preview-warn"></span>
-                    <button type="button" id="btnCopyEffectiveUri" class="btn-secondary-sm">Copy</button>
+                    <button type="button" id="btnCopyEffectiveUri" class="btn-secondary-sm" title="Copy effective driver URI to clipboard">Copy</button>
                 </div>
             </div>
 
-            <button type="button" id="startBtn" class="primary-action">
+            <button type="button" id="startBtn" class="primary-action" title="Start benchmark execution against target broker">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                     <polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/>
                 </svg>
                 <span>Start Benchmark</span>
             </button>
-            <button type="button" id="stopBtn" class="primary-action stop" style="display: none;">
+            <button type="button" id="stopBtn" class="primary-action stop" style="display: none;" title="Initiate graceful shutdown of all producers and consumers">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                     <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>
                 </svg>
@@ -358,22 +362,22 @@
                         Live Statistics
                     </h2>
                     <div class="header-actions">
-                        <span id="timeRemaining" class="section-header-right"></span>
-                        <button type="button" id="btnViewLatestReport" class="btn-secondary-sm" hidden>View Report →</button>
+                        <span id="timeRemaining" class="countdown-badge" hidden></span>
+                        <button type="button" id="btnViewLatestReport" class="btn-secondary-sm" title="Open the completed run report in Results &amp; Compare" hidden>View Report →</button>
                     </div>
                 </div>
                 <div class="stats">
-                    <div class="stat-box">
+                    <div class="stat-box" title="Cumulative messages sent and 1-second send rate">
                         <div class="stat-label">PRODUCED</div>
                         <div class="stat-value" id="valProduced">0</div>
                         <div id="rateProduced" class="stat-rate">0 msg/s</div>
                     </div>
-                    <div class="stat-box">
+                    <div class="stat-box" title="Cumulative messages received and 1-second consume rate">
                         <div class="stat-label">CONSUMED</div>
                         <div class="stat-value" id="valConsumed">0</div>
                         <div id="rateConsumed" class="stat-rate">0 msg/s</div>
                     </div>
-                    <div class="stat-box">
+                    <div class="stat-box" title="Current engine lifecycle state and active step phase">
                         <div class="stat-label">STATUS</div>
                         <div class="stat-value" id="valStatus" style="color: #f59e0b;">IDLE</div>
                         <div id="subStatusPhase" class="stat-rate">Ready</div>
@@ -381,17 +385,17 @@
                 </div>
                 <div class="stats stats-telemetry-row">
                     <div class="stat-box stat-box-compact">
-                        <div class="stat-label">LATENCY (P99)</div>
+                        <div class="stat-label stat-label-info" data-help-key="statLatencyBox">LATENCY (P99)</div>
                         <div class="stat-value stat-value-sm" id="valLatencyP99">—</div>
                         <div id="subLatencyPercentiles" class="stat-rate">p50: — • p99.9: —</div>
                     </div>
-                    <div class="stat-box stat-box-compact">
+                    <div class="stat-box stat-box-compact" title="Active worker threads and physical TCP connection pool per side">
                         <div class="stat-label">ACTIVE CONCURRENCY</div>
                         <div class="stat-value stat-value-sm" id="valActiveConcurrency">0 threads</div>
                         <div id="subActivePool" class="stat-rate">0 max connections</div>
                     </div>
                     <div class="stat-box stat-box-compact">
-                        <div class="stat-label">CLIENT CONTAINER CPU</div>
+                        <div class="stat-label stat-label-info" data-help-key="statClientCpuBox">CLIENT CONTAINER CPU</div>
                         <div class="stat-value stat-value-sm" id="valClientCpu">0.0%</div>
                         <div id="subClientCpuHint" class="stat-rate">Load generator headroom OK</div>
                     </div>
@@ -416,7 +420,7 @@
 
             <!-- Saved Runs History Card -->
             <div class="card">
-                <div class="card-header">
+                <div class="card-header results-header-wrap">
                     <h2>
                         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                             <line x1="18" y1="20" x2="18" y2="10"/>
@@ -427,25 +431,46 @@
                         <span id="runsCountBadge" class="broker-badge">0 SAVED</span>
                     </h2>
                     <div class="header-actions results-toolbar">
-                        <input type="search" id="resultsSearchInput" class="results-search-input" placeholder="Filter label, profile, protocol...">
-                        <button type="button" id="btnClearComparison" class="btn-secondary-sm" hidden>Clear Compare</button>
-                        <button type="button" id="btnRefreshRuns" class="btn-secondary-sm">Refresh</button>
+                        <input type="search" id="resultsSearchInput" class="results-search-input"
+                               placeholder="Filter label, profile, protocol..."
+                               title="Filter saved benchmark reports by label, broker profile, protocol, role, or run ID">
+                        <button type="button" id="btnCompareSelected" class="btn-primary-sm results-compare-btn" disabled
+                                title="Select 2 or 3 runs in the table to compare side-by-side">
+                            Compare (2–3)
+                        </button>
+                        <button type="button" id="btnClearComparison" class="btn-secondary-sm"
+                                title="Exit side-by-side comparison view and return to single-run inspection" hidden>
+                            Exit Compare
+                        </button>
+                        <button type="button" id="btnDeleteSelectedRuns" class="btn-danger-sm"
+                                title="Permanently delete all checked benchmark reports" hidden>
+                            Delete Selected (0)
+                        </button>
+                        <button type="button" id="btnClearSelection" class="btn-secondary-sm"
+                                title="Uncheck all selected runs" hidden>
+                            Clear Selection
+                        </button>
+                        <button type="button" id="btnRefreshRuns" class="btn-secondary-sm" title="Reload saved runs from /data/runs">
+                            Refresh
+                        </button>
                     </div>
                 </div>
 
-                <div class="field-hint" style="margin-bottom: 10px;">
-                    Click a run to inspect its scaling curve and 1-second failover timeline, or check 2 to 3 runs to overlay them side-by-side.
+                <div class="field-hint results-table-hint">
+                    Click any row to inspect its report, or check multiple runs to <strong>Delete Selected</strong> in bulk or <strong>Compare (2–3)</strong> via the toolbar button.
                 </div>
 
                 <div id="runsEmptyState" class="empty-hint" hidden>
-                    No saved benchmark reports yet. Run a Single Benchmark or Thread Sweep to persist telemetry in <code>/data/runs</code>.
+                    No saved benchmark reports yet. Run a Single Benchmark or Stepped Benchmark to persist telemetry in <code>/data/runs</code>.
                 </div>
 
                 <div id="runsTableWrapper" class="env-table-wrapper results-history-wrapper">
                     <table class="env-fields-table results-table">
                         <thead>
                             <tr>
-                                <th class="col-use" title="Select up to 3 runs to compare">Cmp</th>
+                                <th class="col-use" title="Select or deselect all visible runs">
+                                    <input type="checkbox" id="chkSelectAllRuns" aria-label="Select all visible runs">
+                                </th>
                                 <th>Started (UTC)</th>
                                 <th>Label &amp; Profile</th>
                                 <th>Mode &amp; Workload</th>
@@ -470,12 +495,12 @@
                         </div>
                         <div class="header-actions results-chart-controls">
                             <div class="chart-mode-group" role="group" aria-label="Chart mode">
-                                <button type="button" id="chartModeScalingBtn" class="btn-secondary-sm active">Scaling &amp; Saturation</button>
-                                <button type="button" id="chartModeTimelineBtn" class="btn-secondary-sm">1s Timeline &amp; Failover</button>
+                                <button type="button" id="chartModeScalingBtn" class="btn-secondary-sm active" title="Throughput and latency scaling across concurrency steps">Scaling &amp; Saturation</button>
+                                <button type="button" id="chartModeTimelineBtn" class="btn-secondary-sm" title="1-second time-series rate, warmup phases, and failover events">1s Timeline &amp; Failover</button>
                             </div>
-                            <button type="button" id="btnExportChartPng" class="btn-secondary-sm">Export PNG</button>
-                            <button type="button" id="btnExportRunCsv" class="btn-secondary-sm">Export CSV</button>
-                            <button type="button" id="btnExportRunJson" class="btn-secondary-sm">Export JSON</button>
+                            <button type="button" id="btnExportChartPng" class="btn-secondary-sm" title="Download current chart canvas as PNG image">Export PNG</button>
+                            <button type="button" id="btnExportRunCsv" class="btn-secondary-sm" title="Download step-by-step telemetry summary as CSV">Export CSV</button>
+                            <button type="button" id="btnExportRunJson" class="btn-secondary-sm" title="Download complete RunReport JSON including 1s timeline">Export JSON</button>
                         </div>
                     </div>
 
@@ -560,7 +585,7 @@
                         <div id="orgHeadersList" class="profile-list"></div>
 
                         <div class="settings-form">
-                            <button type="button" id="btnEditOrgHeaders" class="btn-modal save" style="width: 100%;">
+                            <button type="button" id="btnEditOrgHeaders" class="btn-modal save" style="width: 100%;" title="Edit default JMS properties applied across runs">
                                 Configure Organization Default Headers
                             </button>
                         </div>
@@ -637,7 +662,7 @@
                         <div class="form-row">
                             <label for="cfgUriTuningEnabled">HA &amp; URI Options</label>
                             <div class="envelope-inline-control">
-                                <label class="checkbox-pill" for="cfgUriTuningEnabled">
+                                <label class="checkbox-pill" for="cfgUriTuningEnabled" title="Enable custom HA failover and URI tuning for this Broker Profile">
                                     <input type="checkbox" id="cfgUriTuningEnabled">
                                     <span id="cfgUriSummaryBadge" class="envelope-badge">Default URI</span>
                                 </label>
@@ -665,6 +690,7 @@
                     </form>
                 </div>
             </div>
+
             <!-- Reusable Test Sets -->
             <div id="testSetsCard" class="card" style="margin-top: 16px;">
                 <div class="card-header">
@@ -682,8 +708,8 @@
                     </h2>
                     <div class="header-actions">
                         <input type="file" id="tsImportFileInput" accept=".json,application/json" hidden>
-                        <button type="button" id="btnLoadBasisSweep" class="btn-secondary-sm">Load Basis (1..16)</button>
-                        <button type="button" id="btnLoadFullSweep" class="btn-secondary-sm">Load Full (1..200)</button>
+                        <button type="button" id="btnLoadBasisSweep" class="btn-secondary-sm" title="Seed standard quick thread sweeps (1..16)">Load Basis (1..16)</button>
+                        <button type="button" id="btnLoadFullSweep" class="btn-secondary-sm" title="Seed full saturation thread sweeps (1..200)">Load Full (1..200)</button>
                         <button type="button" id="btnImportTestSets" class="btn-secondary-sm" title="Import test-sets.json">Import JSON</button>
                         <button type="button" id="btnExportTestSets" class="btn-secondary-sm" title="Download test-sets.json">Export JSON</button>
                     </div>
@@ -800,8 +826,8 @@
                         <span id="uriModalContextTag" class="broker-badge">BENCHMARK</span>
                     </h3>
                     <div class="env-header-controls">
-                        <button type="button" id="btnUriProdPreset" class="btn-secondary-sm">Load Production Guidance</button>
-                        <label class="checkbox-pill env-modal-toggle" for="uriModalActive">
+                        <button type="button" id="btnUriProdPreset" class="btn-secondary-sm" title="Populate recommended enterprise HA failover and retry parameters">Load Production Guidance</button>
+                        <label class="checkbox-pill env-modal-toggle" for="uriModalActive" title="Toggle custom URI options active for this context">
                             <input type="checkbox" id="uriModalActive">
                             <span>Active</span>
                         </label>
@@ -826,7 +852,7 @@
                     <div class="form-row">
                         <label for="uriHaEnabled">HA / Failover (ha)</label>
                         <div class="envelope-inline-control">
-                            <label class="checkbox-pill" for="uriHaEnabled">
+                            <label class="checkbox-pill" for="uriHaEnabled" title="Enable transparent cluster failover">
                                 <input type="checkbox" id="uriHaEnabled">
                                 <span>Enable Cluster HA / Failover</span>
                             </label>
@@ -938,7 +964,7 @@
                 </div>
 
                 <details class="uri-advanced-details">
-                    <summary class="uri-details-btn">
+                    <summary class="uri-details-btn" title="Expand low-level TCP socket, TLS hostname verification, and custom query parameters">
                         <span>Socket, TLS &amp; Extra Query Parameters</span>
                         <span class="uri-chevron">▾</span>
                     </summary>
@@ -974,8 +1000,8 @@
                 </div>
 
                 <div class="modal-actions env-footer-actions">
-                    <button type="button" id="btnResetUriTuning" class="btn-modal cancel">Reset</button>
-                    <button type="button" id="btnApplyUriTuning" class="btn-modal save">Apply</button>
+                    <button type="button" id="btnResetUriTuning" class="btn-modal cancel" title="Reset URI tuning fields back to driver defaults">Reset</button>
+                    <button type="button" id="btnApplyUriTuning" class="btn-modal save" title="Apply URI settings">Apply</button>
                 </div>
             </div>
         </div>
@@ -993,7 +1019,7 @@
                         <span id="hdrModalContextTag" class="broker-badge">RUN OVERRIDE</span>
                     </h3>
                     <div class="env-header-controls">
-                        <label class="checkbox-pill env-modal-toggle" for="hdrModalEnabled">
+                        <label class="checkbox-pill env-modal-toggle" for="hdrModalEnabled" title="Enable custom JMS headers">
                             <input type="checkbox" id="hdrModalEnabled">
                             <span id="hdrModalEnabledLabel">Active for run</span>
                         </label>
@@ -1009,9 +1035,9 @@
                 <div id="hdrModalBanner" class="settings-banner" hidden></div>
 
                 <div class="env-toolbar">
-                    <button type="button" id="btnAddHeaderRow" class="btn-secondary-sm">+ Add Header</button>
-                    <button type="button" id="btnLoadPresetHeaders" class="btn-secondary-sm">Load Standard Preset</button>
-                    <button type="button" id="btnResetToOrgDefaults" class="btn-secondary-sm">Reset to Org Defaults</button>
+                    <button type="button" id="btnAddHeaderRow" class="btn-secondary-sm" title="Add a custom JMS String Property">+ Add Header</button>
+                    <button type="button" id="btnLoadPresetHeaders" class="btn-secondary-sm" title="Insert common enterprise tracing and correlation headers">Load Standard Preset</button>
+                    <button type="button" id="btnResetToOrgDefaults" class="btn-secondary-sm" title="Revert run overrides back to Organization Default Headers">Reset to Org Defaults</button>
                     <button type="button" id="btnClearAllHeaders" class="btn-link-sm" style="margin-left: auto;">Clear All</button>
                 </div>
 
@@ -1059,7 +1085,7 @@
                         XML / XSD Message Envelope
                     </h3>
                     <div class="env-header-controls">
-                        <label class="checkbox-pill env-modal-toggle" for="envModalEnabled">
+                        <label class="checkbox-pill env-modal-toggle" for="envModalEnabled" title="Enable XSD XML payload generation">
                             <input type="checkbox" id="envModalEnabled">
                             <span>Active</span>
                         </label>
@@ -1085,10 +1111,10 @@
                 <div id="envSchemaEditor" class="env-schema-editor">
                     <div class="env-toolbar">
                         <input type="file" id="envXsdFile" accept=".xsd,.xml,text/xml,application/xml" hidden>
-                        <button type="button" id="btnUploadXsd" class="btn-secondary-sm">Upload .xsd</button>
-                        <button type="button" id="btnLoadSampleXsd" class="btn-secondary-sm">Sample XSD</button>
+                        <button type="button" id="btnUploadXsd" class="btn-secondary-sm" title="Load an .xsd file from disk">Upload .xsd</button>
+                        <button type="button" id="btnLoadSampleXsd" class="btn-secondary-sm" title="Load built-in Enterprise Header + Body sample XSD">Sample XSD</button>
                         <button type="button" id="btnClearXsd" class="btn-secondary-sm">Clear</button>
-                        <button type="button" id="btnInspectXsd" class="btn-primary-sm">Load Fields</button>
+                        <button type="button" id="btnInspectXsd" class="btn-primary-sm" title="Parse XSD and generate field mapping rules">Load Fields</button>
                     </div>
                     <textarea id="envXsdInput" class="env-code-area" rows="7" spellcheck="false"
                               placeholder="Paste your XML Schema (&lt;xs:schema ...&gt;) here or upload an .xsd file..."></textarea>
@@ -1158,7 +1184,7 @@
         </div>
 
         <div class="footer">
-            <span id="appVersion"></span>Developed &amp; Maintained by <a href="https://prospectum-ict.nl" target="_blank" rel="noopener noreferrer">Prospectum-ICT</a>
+            <span id="appVersion"></span>Developed &amp; Maintained by <a href="https://prospectum-ict.nl" target="_blank" rel="noopener noreferrer">Prospectum ICT</a>
         </div>
     </div>
 

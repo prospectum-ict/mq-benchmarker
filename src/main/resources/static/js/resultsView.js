@@ -1,4 +1,4 @@
-import { apiDelete, apiGet } from './api.js';
+import { apiDelete, apiGet, apiPost } from './api.js';
 
 const RUN_COLORS = ['#38bdf8', '#ff9800', '#22c55e'];
 
@@ -34,13 +34,19 @@ const LATENCY_META = {
 
 let indexEntries = [];
 let reportCache = new Map();
+let selectedRunIds = new Set(); // Unbounded multi-select for bulk delete & compare staging
+let lastToggledRunId = null;
 let activeSingleRunId = null;
-let comparedRunIds = [];       // Max 3 runIds
-let chartMode = 'scaling';     // 'scaling' | 'timeline'
-let metricFocus = 'both';      // 'throughput' | 'latency' | 'both'
-let manualFocusChosen = false; // Auto-selects 'throughput' in multi-run compare unless user overrides
-let latencyPercentile = 'p95'; // 'p50' | 'p95' | 'p99'
+let comparedRunIds = [];        // Active comparison workspace (2 or 3 runIds)
+let chartMode = 'scaling';      // 'scaling' | 'timeline'
+let metricFocus = 'both';       // 'throughput' | 'latency' | 'both'
+let manualFocusChosen = false;  // Auto-selects 'throughput' in multi-run compare unless user overrides
+let latencyPercentile = 'p95';  // 'p50' | 'p95' | 'p99'
 let chartInstance = null;
+
+let confirmModalEl = null;
+let pendingDeleteIds = [];
+let isDeleteInFlight = false;
 
 export function initResultsView() {
     const on = (id, evt, fn) => {
@@ -49,17 +55,19 @@ export function initResultsView() {
     };
 
     ensureChartControlsMounted();
+    ensureDeleteConfirmModalMounted();
 
     on('btnRefreshRuns', 'click', () => refreshRunsHistory());
     on('resultsSearchInput', 'input', () => renderHistoryTable());
-    on('btnClearComparison', 'click', () => {
-        comparedRunIds = [];
-        if (!manualFocusChosen) {
-            metricFocus = 'both';
-        }
-        syncChartToolbarButtons();
+    on('chkSelectAllRuns', 'change', e => toggleSelectAllFiltered(e.target.checked));
+
+    on('btnCompareSelected', 'click', startComparisonFromSelection);
+    on('btnClearComparison', 'click', exitComparisonMode);
+    on('btnDeleteSelectedRuns', 'click', promptBulkDeleteSelected);
+    on('btnClearSelection', 'click', () => {
+        selectedRunIds.clear();
+        lastToggledRunId = null;
         renderHistoryTable();
-        loadAndRenderWorkspace();
     });
 
     on('chartModeScalingBtn', 'click', () => setChartMode('scaling'));
@@ -128,6 +136,71 @@ function ensureChartControlsMounted() {
     syncChartToolbarButtons();
 }
 
+function ensureDeleteConfirmModalMounted() {
+    if (confirmModalEl) return;
+
+    confirmModalEl = document.createElement('div');
+    confirmModalEl.id = 'deleteConfirmModal';
+    confirmModalEl.className = 'modal confirm-modal';
+    confirmModalEl.setAttribute('role', 'dialog');
+    confirmModalEl.setAttribute('aria-modal', 'true');
+    confirmModalEl.setAttribute('aria-labelledby', 'deleteConfirmTitle');
+    confirmModalEl.hidden = true;
+
+    const box = document.createElement('div');
+    box.className = 'modal-content confirm-modal-box';
+
+    const title = document.createElement('h3');
+    title.id = 'deleteConfirmTitle';
+    title.className = 'modal-title confirm-modal-title';
+    title.textContent = 'Delete Saved Runs';
+
+    const desc = document.createElement('p');
+    desc.id = 'deleteConfirmDesc';
+    desc.className = 'confirm-modal-desc';
+
+    const list = document.createElement('ul');
+    list.id = 'deleteConfirmList';
+    list.className = 'confirm-modal-list';
+
+    const actions = document.createElement('div');
+    actions.className = 'modal-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.id = 'btnCancelDeleteRuns';
+    cancelBtn.className = 'btn-modal cancel';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', closeDeleteConfirmModal);
+
+    const confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.id = 'btnConfirmDeleteRuns';
+    confirmBtn.className = 'btn-modal danger';
+    confirmBtn.textContent = 'Delete';
+    confirmBtn.addEventListener('click', executeConfirmedDelete);
+
+    actions.append(cancelBtn, confirmBtn);
+    box.append(title, desc, list, actions);
+    confirmModalEl.appendChild(box);
+
+    confirmModalEl.addEventListener('click', e => {
+        if (e.target === confirmModalEl && !isDeleteInFlight) {
+            closeDeleteConfirmModal();
+        }
+    });
+
+    document.addEventListener('keydown', e => {
+        if (!confirmModalEl || confirmModalEl.hidden) return;
+        if (e.key === 'Escape' && !isDeleteInFlight) {
+            e.stopPropagation();
+            closeDeleteConfirmModal();
+        }
+    });
+
+    document.body.appendChild(confirmModalEl);
+}
+
 function createToolbarDivider() {
     const sep = document.createElement('span');
     sep.style.display = 'inline-block';
@@ -138,20 +211,42 @@ function createToolbarDivider() {
     return sep;
 }
 
-export async function refreshRunsHistory() {
-    hideBanner();
+export async function refreshRunsHistory(preserveBanner = false) {
+    if (!preserveBanner) {
+        hideBanner();
+    }
     try {
         const data = await apiGet('/api/runs');
         if (!data) return;
         indexEntries = Array.isArray(data) ? data : [];
 
         const validIds = new Set(indexEntries.map(e => e.runId));
+        for (const id of Array.from(selectedRunIds)) {
+            if (!validIds.has(id)) {
+                selectedRunIds.delete(id);
+            }
+        }
+        if (lastToggledRunId && !validIds.has(lastToggledRunId)) {
+            lastToggledRunId = null;
+        }
+
         comparedRunIds = comparedRunIds.filter(id => validIds.has(id));
+        if (comparedRunIds.length < 2) {
+            if (comparedRunIds.length === 1 && !activeSingleRunId) {
+                activeSingleRunId = comparedRunIds[0];
+            }
+            comparedRunIds = [];
+        }
+
         if (activeSingleRunId && !validIds.has(activeSingleRunId)) {
             activeSingleRunId = null;
         }
         if (!activeSingleRunId && indexEntries.length > 0) {
             activeSingleRunId = indexEntries[0].runId;
+            const firstEntry = indexEntries[0];
+            if (comparedRunIds.length === 0) {
+                chartMode = firstEntry.mode === 'SINGLE_RUN' ? 'timeline' : 'scaling';
+            }
         }
 
         renderHistoryTable();
@@ -168,6 +263,12 @@ export async function openSavedRunById(runId) {
         metricFocus = 'both';
     }
     await refreshRunsHistory();
+    const targetEntry = indexEntries.find(e => e.runId === runId);
+    if (targetEntry) {
+        chartMode = targetEntry.mode === 'SINGLE_RUN' ? 'timeline' : 'scaling';
+        syncChartToolbarButtons(1);
+        await loadAndRenderWorkspace();
+    }
 }
 
 function setChartMode(mode) {
@@ -183,7 +284,7 @@ function resolveEffectiveFocus(reportCount) {
     return reportCount > 1 ? 'throughput' : 'both';
 }
 
-function syncChartToolbarButtons(reportCount = (comparedRunIds.length || 1)) {
+function syncChartToolbarButtons(reportCount = (comparedRunIds.length >= 2 ? comparedRunIds.length : 1)) {
     document.getElementById('chartModeScalingBtn')?.classList.toggle('active', chartMode === 'scaling');
     document.getElementById('chartModeTimelineBtn')?.classList.toggle('active', chartMode === 'timeline');
 
@@ -196,19 +297,90 @@ function syncChartToolbarButtons(reportCount = (comparedRunIds.length || 1)) {
     });
 }
 
+function getFilteredEntries() {
+    const query = (document.getElementById('resultsSearchInput')?.value || '').trim().toLowerCase();
+    if (!query) {
+        return indexEntries;
+    }
+    return indexEntries.filter(e => {
+        const brokerText = formatBrokerName(e.profileName, e.brokerType, e.protocol);
+        return `${e.label} ${brokerText} ${e.profileName} ${e.protocol} ${e.role} ${e.mode} ${e.runId} ${e.effectiveSendMode || ''}`
+            .toLowerCase()
+            .includes(query);
+    });
+}
+
+function syncSelectionToolbar(filteredEntries) {
+    const selCount = selectedRunIds.size;
+    const compareBtn = document.getElementById('btnCompareSelected');
+    const exitCmpBtn = document.getElementById('btnClearComparison');
+    const deleteSelBtn = document.getElementById('btnDeleteSelectedRuns');
+    const clearSelBtn = document.getElementById('btnClearSelection');
+    const selectAllCb = document.getElementById('chkSelectAllRuns');
+
+    if (compareBtn) {
+        compareBtn.hidden = indexEntries.length === 0;
+        const canCompare = selCount >= 2 && selCount <= 3;
+        const matchesActiveCompare = canCompare
+            && comparedRunIds.length === selCount
+            && Array.from(selectedRunIds).every((id, i) => comparedRunIds[i] === id);
+
+        compareBtn.disabled = !canCompare || matchesActiveCompare;
+        if (matchesActiveCompare) {
+            compareBtn.textContent = `Comparing (${selCount})`;
+            compareBtn.title = `Currently comparing these ${selCount} runs below`;
+        } else if (canCompare) {
+            compareBtn.textContent = `Compare (${selCount})`;
+            compareBtn.title = `Overlay ${selCount} selected runs side-by-side (#1 checked is baseline)`;
+        } else if (selCount === 1) {
+            compareBtn.textContent = 'Compare (1/2+)';
+            compareBtn.title = 'Check 1 or 2 more runs to compare side-by-side';
+        } else if (selCount > 3) {
+            compareBtn.textContent = `Compare (max 3)`;
+            compareBtn.title = `Side-by-side comparison supports 2 or 3 runs (${selCount} currently checked)`;
+        } else {
+            compareBtn.textContent = 'Compare (2–3)';
+            compareBtn.title = 'Check 2 or 3 runs in the table, then click Compare';
+        }
+    }
+
+    if (exitCmpBtn) {
+        exitCmpBtn.hidden = comparedRunIds.length < 2;
+        exitCmpBtn.textContent = `Exit Compare (${comparedRunIds.length})`;
+    }
+
+    if (deleteSelBtn) {
+        deleteSelBtn.hidden = selCount === 0;
+        deleteSelBtn.disabled = isDeleteInFlight;
+        deleteSelBtn.textContent = `Delete Selected (${selCount})`;
+    }
+
+    if (clearSelBtn) {
+        clearSelBtn.hidden = selCount === 0;
+    }
+
+    if (selectAllCb) {
+        if (filteredEntries.length === 0) {
+            selectAllCb.checked = false;
+            selectAllCb.indeterminate = false;
+            selectAllCb.disabled = true;
+        } else {
+            selectAllCb.disabled = false;
+            const visibleSelected = filteredEntries.filter(e => selectedRunIds.has(e.runId)).length;
+            selectAllCb.checked = visibleSelected === filteredEntries.length;
+            selectAllCb.indeterminate = visibleSelected > 0 && visibleSelected < filteredEntries.length;
+        }
+    }
+}
+
 function renderHistoryTable() {
     const badge = document.getElementById('runsCountBadge');
     if (badge) {
         badge.textContent = `${indexEntries.length} SAVED`;
     }
 
-    const clearBtn = document.getElementById('btnClearComparison');
-    if (clearBtn) {
-        clearBtn.hidden = comparedRunIds.length === 0;
-        clearBtn.textContent = comparedRunIds.length === 1
-            ? 'Clear Compare (1/3 — check 1 more)'
-            : `Clear Compare (${comparedRunIds.length}/3)`;
-    }
+    const filtered = getFilteredEntries();
+    syncSelectionToolbar(filtered);
 
     const emptyEl = document.getElementById('runsEmptyState');
     const wrapperEl = document.getElementById('runsTableWrapper');
@@ -224,53 +396,48 @@ function renderHistoryTable() {
     if (emptyEl) emptyEl.hidden = true;
     if (wrapperEl) wrapperEl.hidden = false;
 
-    const query = (document.getElementById('resultsSearchInput')?.value || '').trim().toLowerCase();
-    const filtered = query
-        ? indexEntries.filter(e => {
-            const brokerText = formatBrokerName(e.profileName, e.brokerType, e.protocol);
-            return `${e.label} ${brokerText} ${e.profileName} ${e.protocol} ${e.role} ${e.mode} ${e.runId} ${e.effectiveSendMode || ''}`
-                .toLowerCase()
-                .includes(query);
-        })
-        : indexEntries;
-
     const tbody = document.getElementById('runsTableBody');
     if (!tbody) return;
     tbody.replaceChildren();
 
     filtered.forEach(entry => {
-        const isCompared = comparedRunIds.includes(entry.runId);
-        const isSelectedSingle = comparedRunIds.length === 0 && entry.runId === activeSingleRunId;
+        const isChecked = selectedRunIds.has(entry.runId);
+        const compareIdx = comparedRunIds.indexOf(entry.runId);
+        const isCompared = compareIdx >= 0;
+        const isSelectedSingle = comparedRunIds.length < 2 && entry.runId === activeSingleRunId;
         const wallClockMs = isWallClockMs(entry);
 
         const tr = document.createElement('tr');
         tr.className = 'results-row';
-        if (isCompared || isSelectedSingle) {
+        if (isCompared) {
+            tr.classList.add('results-row-compared');
+            tr.style.boxShadow = `inset 3px 0 0 ${RUN_COLORS[compareIdx % RUN_COLORS.length]}`;
+        } else if (isSelectedSingle) {
             tr.classList.add('results-row-selected');
+        } else if (isChecked) {
+            tr.classList.add('results-row-checked');
         }
 
-        // Compare checkbox cell
-        const tdCmp = document.createElement('td');
-        tdCmp.className = 'col-use';
+        // Multi-select checkbox cell (unbounded: never locks after 3 selections)
+        const tdSel = document.createElement('td');
+        tdSel.className = 'col-use';
         const cb = document.createElement('input');
         cb.type = 'checkbox';
-        cb.checked = isCompared;
-        cb.disabled = !isCompared && comparedRunIds.length >= 3;
-        cb.title = 'Compare up to 3 runs side-by-side';
+        cb.checked = isChecked;
+        cb.title = 'Select run for bulk delete or side-by-side comparison (Shift+click for range)';
 
-        cb.addEventListener('click', e => e.stopPropagation());
-        cb.addEventListener('change', e => {
+        cb.addEventListener('click', e => {
             e.stopPropagation();
-            toggleCompareRun(entry.runId, e.target.checked);
+            handleRowCheckboxToggle(entry.runId, cb.checked, e.shiftKey, filtered);
         });
-        tdCmp.addEventListener('click', e => {
+        tdSel.addEventListener('click', e => {
             e.stopPropagation();
-            if (e.target !== cb && !cb.disabled) {
+            if (e.target !== cb) {
                 cb.checked = !cb.checked;
-                toggleCompareRun(entry.runId, cb.checked);
+                handleRowCheckboxToggle(entry.runId, cb.checked, e.shiftKey, filtered);
             }
         });
-        tdCmp.appendChild(cb);
+        tdSel.appendChild(cb);
 
         // Timestamp
         const tdTime = document.createElement('td');
@@ -280,8 +447,21 @@ function renderHistoryTable() {
         // Label & Broker profile
         const tdLabel = document.createElement('td');
         const titleDiv = document.createElement('div');
-        titleDiv.className = 'profile-title';
-        titleDiv.textContent = cleanLegacySweepLabel(entry.label || entry.runId);
+        titleDiv.className = 'profile-title results-title-line';
+
+        if (isCompared) {
+            const cmpPill = document.createElement('span');
+            cmpPill.className = 'compare-order-pill';
+            cmpPill.style.borderColor = RUN_COLORS[compareIdx % RUN_COLORS.length];
+            cmpPill.style.color = RUN_COLORS[compareIdx % RUN_COLORS.length];
+            cmpPill.textContent = `#${compareIdx + 1}`;
+            titleDiv.appendChild(cmpPill);
+        }
+
+        const labelTextSpan = document.createElement('span');
+        labelTextSpan.textContent = cleanLegacySweepLabel(entry.label || entry.runId);
+        titleDiv.appendChild(labelTextSpan);
+
         const subDiv = document.createElement('div');
         subDiv.className = 'profile-sub';
         const brokerLabel = formatBrokerName(entry.profileName, entry.brokerType, entry.protocol);
@@ -330,13 +510,9 @@ function renderHistoryTable() {
 
         const viewBtn = createActionBtn('View', false, ev => {
             ev.stopPropagation();
-            comparedRunIds = [];
-            activeSingleRunId = entry.runId;
-            chartMode = entry.mode === 'SINGLE_RUN' ? 'timeline' : 'scaling';
-            syncChartToolbarButtons(1);
-            renderHistoryTable();
-            loadAndRenderWorkspace();
+            inspectSingleRun(entry);
         });
+        viewBtn.title = 'Inspect full report and charts for this run';
 
         const csvLink = document.createElement('a');
         csvLink.href = `/api/runs/${encodeURIComponent(entry.runId)}/csv`;
@@ -345,59 +521,251 @@ function renderHistoryTable() {
         csvLink.title = 'Download step summary CSV';
         csvLink.addEventListener('click', ev => ev.stopPropagation());
 
-        const delBtn = createActionBtn('✕', true, async ev => {
+        const delBtn = createActionBtn('✕', true, ev => {
             ev.stopPropagation();
-            await deleteRun(entry);
+            openDeleteConfirmModal([entry]);
         });
         delBtn.title = 'Delete saved run';
 
         actWrap.append(viewBtn, csvLink, delBtn);
         tdActions.appendChild(actWrap);
 
-        tr.addEventListener('click', () => {
-            if (comparedRunIds.length > 0) {
-                if (!isCompared && comparedRunIds.length >= 3) return;
-                toggleCompareRun(entry.runId, !isCompared);
-            } else {
-                activeSingleRunId = entry.runId;
-                chartMode = entry.mode === 'SINGLE_RUN' ? 'timeline' : 'scaling';
-                syncChartToolbarButtons(1);
-                renderHistoryTable();
-                loadAndRenderWorkspace();
-            }
-        });
+        tr.addEventListener('click', () => inspectSingleRun(entry));
 
-        tr.append(tdCmp, tdTime, tdLabel, tdMode, tdPeak, tdOpt, tdP99, tdActions);
+        tr.append(tdSel, tdTime, tdLabel, tdMode, tdPeak, tdOpt, tdP99, tdActions);
         tbody.appendChild(tr);
     });
 }
 
-function toggleCompareRun(runId, checked) {
-    const prevCount = comparedRunIds.length;
+function handleRowCheckboxToggle(runId, checked, shiftKey, filteredEntries) {
+    if (shiftKey && lastToggledRunId && lastToggledRunId !== runId) {
+        const ids = filteredEntries.map(e => e.runId);
+        const startIdx = ids.indexOf(lastToggledRunId);
+        const endIdx = ids.indexOf(runId);
+        if (startIdx >= 0 && endIdx >= 0) {
+            const [from, to] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+            for (let i = from; i <= to; i++) {
+                if (checked) {
+                    selectedRunIds.add(ids[i]);
+                } else {
+                    selectedRunIds.delete(ids[i]);
+                }
+            }
+            lastToggledRunId = runId;
+            renderHistoryTable();
+            return;
+        }
+    }
+
     if (checked) {
-        if (!comparedRunIds.includes(runId) && comparedRunIds.length < 3) {
-            comparedRunIds.push(runId);
-        }
+        selectedRunIds.add(runId);
     } else {
-        comparedRunIds = comparedRunIds.filter(id => id !== runId);
+        selectedRunIds.delete(runId);
     }
+    lastToggledRunId = runId;
+    renderHistoryTable();
+}
 
-    if (prevCount < 2 && comparedRunIds.length >= 2) {
-        const allSingle = comparedRunIds.every(id => {
-            const entry = indexEntries.find(e => e.runId === id);
-            return entry?.mode === 'SINGLE_RUN';
-        });
-        chartMode = allSingle ? 'timeline' : 'scaling';
-    } else if (comparedRunIds.length === 1) {
-        const singleEntry = indexEntries.find(e => e.runId === comparedRunIds[0]);
-        if (singleEntry) {
-            chartMode = singleEntry.mode === 'SINGLE_RUN' ? 'timeline' : 'scaling';
+function toggleSelectAllFiltered(shouldSelect) {
+    const filtered = getFilteredEntries();
+    filtered.forEach(entry => {
+        if (shouldSelect) {
+            selectedRunIds.add(entry.runId);
+        } else {
+            selectedRunIds.delete(entry.runId);
         }
-    }
+    });
+    renderHistoryTable();
+}
 
-    syncChartToolbarButtons(comparedRunIds.length || 1);
+function inspectSingleRun(entry) {
+    if (!entry) return;
+    comparedRunIds = [];
+    activeSingleRunId = entry.runId;
+    if (!manualFocusChosen) {
+        metricFocus = 'both';
+    }
+    chartMode = entry.mode === 'SINGLE_RUN' ? 'timeline' : 'scaling';
+    syncChartToolbarButtons(1);
     renderHistoryTable();
     loadAndRenderWorkspace();
+}
+
+function startComparisonFromSelection() {
+    const chosen = Array.from(selectedRunIds);
+    if (chosen.length < 2 || chosen.length > 3) {
+        showBanner('Select 2 or 3 benchmark runs to compare side-by-side.', true);
+        return;
+    }
+
+    comparedRunIds = chosen;
+    const allSingle = comparedRunIds.every(id => {
+        const entry = indexEntries.find(e => e.runId === id);
+        return entry?.mode === 'SINGLE_RUN';
+    });
+    chartMode = allSingle ? 'timeline' : 'scaling';
+
+    syncChartToolbarButtons(comparedRunIds.length);
+    renderHistoryTable();
+    loadAndRenderWorkspace();
+}
+
+function exitComparisonMode() {
+    const firstCompared = comparedRunIds[0];
+    comparedRunIds = [];
+    if (firstCompared && indexEntries.some(e => e.runId === firstCompared)) {
+        activeSingleRunId = firstCompared;
+    }
+    if (!manualFocusChosen) {
+        metricFocus = 'both';
+    }
+    const activeEntry = indexEntries.find(e => e.runId === activeSingleRunId);
+    if (activeEntry) {
+        chartMode = activeEntry.mode === 'SINGLE_RUN' ? 'timeline' : 'scaling';
+    }
+    syncChartToolbarButtons(1);
+    renderHistoryTable();
+    loadAndRenderWorkspace();
+}
+
+function promptBulkDeleteSelected() {
+    if (selectedRunIds.size === 0) return;
+    const byId = new Map(indexEntries.map(e => [e.runId, e]));
+    const entries = Array.from(selectedRunIds)
+        .map(id => byId.get(id))
+        .filter(Boolean);
+    if (entries.length > 0) {
+        openDeleteConfirmModal(entries);
+    }
+}
+
+function openDeleteConfirmModal(entries) {
+    if (!entries || entries.length === 0) return;
+    ensureDeleteConfirmModalMounted();
+
+    pendingDeleteIds = entries.map(e => e.runId);
+    const titleEl = document.getElementById('deleteConfirmTitle');
+    const descEl = document.getElementById('deleteConfirmDesc');
+    const listEl = document.getElementById('deleteConfirmList');
+    const confirmBtn = document.getElementById('btnConfirmDeleteRuns');
+    const cancelBtn = document.getElementById('btnCancelDeleteRuns');
+
+    const count = entries.length;
+    titleEl.textContent = count === 1
+        ? 'Delete Saved Benchmark Run'
+        : `Delete ${count} Selected Benchmark Runs`;
+    descEl.textContent = count === 1
+        ? 'Permanently remove this saved report from /data/runs?'
+        : `Permanently remove these ${count} saved reports from /data/runs?`;
+
+    listEl.replaceChildren();
+    const previewItems = entries.slice(0, 6);
+    previewItems.forEach(entry => {
+        const li = document.createElement('li');
+        const label = cleanLegacySweepLabel(entry.label || entry.runId);
+        const ts = formatIsoTimestamp(entry.startedAt);
+        li.textContent = `${label} (${ts})`;
+        listEl.appendChild(li);
+    });
+    if (entries.length > previewItems.length) {
+        const moreLi = document.createElement('li');
+        moreLi.className = 'confirm-modal-more';
+        moreLi.textContent = `…and ${entries.length - previewItems.length} more run(s)`;
+        listEl.appendChild(moreLi);
+    }
+
+    confirmBtn.disabled = false;
+    cancelBtn.disabled = false;
+    confirmBtn.textContent = count === 1 ? 'Delete Run' : `Delete ${count} Runs`;
+    confirmModalEl.hidden = false;
+    confirmBtn.focus();
+}
+
+function closeDeleteConfirmModal() {
+    pendingDeleteIds = [];
+    if (confirmModalEl) {
+        confirmModalEl.hidden = true;
+    }
+}
+
+async function executeConfirmedDelete() {
+    if (isDeleteInFlight || pendingDeleteIds.length === 0) return;
+    const idsToDelete = [...pendingDeleteIds];
+    isDeleteInFlight = true;
+
+    const confirmBtn = document.getElementById('btnConfirmDeleteRuns');
+    const cancelBtn = document.getElementById('btnCancelDeleteRuns');
+    if (confirmBtn) {
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Deleting…';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+
+    try {
+        let deletedCount = 0;
+        if (idsToDelete.length === 1) {
+            const singleId = idsToDelete[0];
+            const res = await apiDelete(`/api/runs/${encodeURIComponent(singleId)}`);
+            if (!res) return;
+            if (!res.ok && res.status !== 404) {
+                closeDeleteConfirmModal();
+                showBanner(`Could not delete run (HTTP ${res.status})`, true);
+                return;
+            }
+            deletedCount = 1;
+        } else {
+            const res = await apiPost('/api/runs/bulk-delete', { runIds: idsToDelete });
+            if (!res) return;
+            if (!res.ok) {
+                let errMsg = `HTTP ${res.status}`;
+                try {
+                    const errBody = await res.json();
+                    if (errBody?.error) errMsg = errBody.error;
+                } catch {
+                    // ignore non-json error body
+                }
+                closeDeleteConfirmModal();
+                showBanner(`Bulk delete failed: ${errMsg}`, true);
+                return;
+            }
+            const body = await res.json();
+            deletedCount = Number(body?.deletedCount ?? idsToDelete.length);
+        }
+
+        idsToDelete.forEach(id => {
+            reportCache.delete(id);
+            selectedRunIds.delete(id);
+            if (lastToggledRunId === id) {
+                lastToggledRunId = null;
+            }
+            if (activeSingleRunId === id) {
+                activeSingleRunId = null;
+            }
+        });
+        const deletedSet = new Set(idsToDelete);
+        comparedRunIds = comparedRunIds.filter(id => !deletedSet.has(id));
+        if (comparedRunIds.length < 2) {
+            if (comparedRunIds.length === 1) {
+                activeSingleRunId = comparedRunIds[0];
+            }
+            comparedRunIds = [];
+        }
+
+        closeDeleteConfirmModal();
+        showBanner(
+            deletedCount === 1
+                ? 'Deleted 1 saved benchmark run.'
+                : `Deleted ${deletedCount} saved benchmark runs.`,
+            false
+        );
+        await refreshRunsHistory(true);
+    } catch (err) {
+        closeDeleteConfirmModal();
+        showBanner('Error deleting run(s): ' + err.message, true);
+    } finally {
+        isDeleteInFlight = false;
+        renderHistoryTable();
+    }
 }
 
 async function fetchReportCached(runId) {
@@ -413,7 +781,7 @@ async function fetchReportCached(runId) {
 
 async function loadAndRenderWorkspace() {
     const detailPanel = document.getElementById('resultsDetailPanel');
-    const targetIds = comparedRunIds.length > 0
+    const targetIds = comparedRunIds.length >= 2
         ? comparedRunIds
         : (activeSingleRunId ? [activeSingleRunId] : []);
 
@@ -452,7 +820,6 @@ async function loadAndRenderWorkspace() {
  */
 function renderComparisonMethodologyNotice(reports) {
     if (reports.length <= 1) {
-        hideBanner();
         return;
     }
     const semantics = new Set(reports.map(r => describeLatencySemantics(r)));
@@ -977,7 +1344,7 @@ function buildTimelineChart(canvas, reports, focus, bgPlugin) {
                     if (!tick) return;
                     const concurrencyText = formatRoleConcurrency(tick.activeThreads, r.workload?.role, r.mode);
                     if (reports.length === 1) {
-                        notes.push(`Phase: ${tick.phase} • Step #${tick.stepIndex} (${concurrencyText}) • CPU: ${tick.clientCpuPct}%`);
+                        notes.push(`Phase: ${tick.phase} • Step #${tick.stepIndex} (${concurrencyText}) • Conns: ${tick.activeConnections}/side • CPU: ${tick.clientCpuPct}%`);
                     } else if (tick.phase === 'WARMUP') {
                         notes.push(`#${rIdx + 1} (${getReportBrokerName(r)}): WARMUP Step #${tick.stepIndex} (${concurrencyText})`);
                     }
@@ -1281,13 +1648,13 @@ function renderSingleRunsComparisonTable(reports, titleEl, thead, tbody) {
 function exportChartAsPng() {
     const canvas = document.getElementById('resultsChartCanvas');
     if (!canvas || !chartInstance) return;
-    const focus = resolveEffectiveFocus(comparedRunIds.length || 1);
+    const focus = resolveEffectiveFocus(comparedRunIds.length >= 2 ? comparedRunIds.length : 1);
     const focusTag = focus === 'throughput' ? 'throughput' : `${focus}-${latencyPercentile}`;
     canvas.toBlob(blob => {
         if (!blob) return;
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
-        const suffix = comparedRunIds.length > 1 ? 'comparison' : (activeSingleRunId || 'chart');
+        const suffix = comparedRunIds.length >= 2 ? 'comparison' : (activeSingleRunId || 'chart');
         link.download = `mq-benchmark-${suffix}-${chartMode}-${focusTag}.png`;
         link.href = url;
         link.click();
@@ -1296,40 +1663,22 @@ function exportChartAsPng() {
 }
 
 function exportActiveRunCsv() {
-    if (!activeSingleRunId || comparedRunIds.length > 1) return;
-    const targetId = comparedRunIds[0] || activeSingleRunId;
-    window.location.href = `/api/runs/${encodeURIComponent(targetId)}/csv`;
+    if (comparedRunIds.length >= 2 || !activeSingleRunId) return;
+    window.location.href = `/api/runs/${encodeURIComponent(activeSingleRunId)}/csv`;
 }
 
 async function exportActiveRunJson() {
-    const targetId = comparedRunIds.length === 1 ? comparedRunIds[0] : activeSingleRunId;
-    if (!targetId) return;
-    const report = await fetchReportCached(targetId);
+    if (comparedRunIds.length >= 2 || !activeSingleRunId) return;
+    const report = await fetchReportCached(activeSingleRunId);
     if (!report) return;
 
     const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.download = `mq-benchmark-${targetId}.json`;
+    a.download = `mq-benchmark-${activeSingleRunId}.json`;
     a.href = url;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
-
-async function deleteRun(entry) {
-    if (!confirm(`Delete saved benchmark report "${entry.label || entry.runId}"?`)) return;
-    try {
-        const res = await apiDelete(`/api/runs/${encodeURIComponent(entry.runId)}`);
-        if (!res) return;
-        if (!res.ok) {
-            showBanner(`Could not delete run (HTTP ${res.status})`, true);
-            return;
-        }
-        reportCache.delete(entry.runId);
-        await refreshRunsHistory();
-    } catch (err) {
-        showBanner('Error deleting run: ' + err.message, true);
-    }
 }
 
 function createActionBtn(label, danger, onClick) {
