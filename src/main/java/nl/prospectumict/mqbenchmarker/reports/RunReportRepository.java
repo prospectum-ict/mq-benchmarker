@@ -30,9 +30,14 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @Repository
 public class RunReportRepository {
@@ -109,17 +114,72 @@ public class RunReportRepository {
     public synchronized boolean deleteById(String runId) {
         Path file = resolveSafeRunFile(runId);
         try {
-            boolean deleted = Files.deleteIfExists(file);
+            boolean deletedFile = Files.deleteIfExists(file);
             List<RunIndexEntry> updated = new ArrayList<>(findAllIndexEntries());
-            updated.removeIf(e -> e.runId().equals(runId));
-            if (Files.exists(runsDir)) {
+            boolean removedFromIndex = updated.removeIf(e -> e.runId().equals(runId));
+            if ((deletedFile || removedFromIndex) && Files.exists(runsDir)) {
                 writeJsonAtomically(indexFile, updated);
             }
-            return deleted;
+            return deletedFile || removedFromIndex;
         } catch (Exception e) {
             log.error("Failed to delete run report {}: {}", runId, e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Atomically deletes multiple saved run reports and updates {@code index.json} in a single write.
+     * Validates every {@code runId} up front before mutating any file on disk.
+     */
+    public synchronized List<String> deleteByIds(Collection<String> runIds) {
+        if (runIds == null || runIds.isEmpty()) {
+            return List.of();
+        }
+
+        Map<String, Path> validatedTargets = new LinkedHashMap<>();
+        for (String rawId : runIds) {
+            if (rawId == null || rawId.isBlank()) {
+                continue;
+            }
+            String trimmed = rawId.trim();
+            validatedTargets.put(trimmed, resolveSafeRunFile(trimmed));
+        }
+        if (validatedTargets.isEmpty()) {
+            return List.of();
+        }
+
+        List<RunIndexEntry> updatedIndex = new ArrayList<>(findAllIndexEntries());
+        Set<String> existingInIndex = new HashSet<>();
+        for (RunIndexEntry entry : updatedIndex) {
+            existingInIndex.add(entry.runId());
+        }
+
+        List<String> deletedIds = new ArrayList<>();
+        for (Map.Entry<String, Path> target : validatedTargets.entrySet()) {
+            String id = target.getKey();
+            try {
+                boolean deletedFile = Files.deleteIfExists(target.getValue());
+                if (deletedFile || existingInIndex.contains(id)) {
+                    deletedIds.add(id);
+                }
+            } catch (Exception e) {
+                log.error("Failed to delete run report {}: {}", id, e.getMessage());
+            }
+        }
+
+        if (!deletedIds.isEmpty()) {
+            Set<String> deletedSet = Set.copyOf(deletedIds);
+            updatedIndex.removeIf(e -> deletedSet.contains(e.runId()));
+            if (Files.exists(runsDir)) {
+                try {
+                    writeJsonAtomically(indexFile, updatedIndex);
+                } catch (Exception e) {
+                    log.error("Failed to rewrite run index after bulk delete {}: {}", indexFile, e.getMessage());
+                }
+            }
+        }
+
+        return List.copyOf(deletedIds);
     }
 
     public String formatStepsAsCsv(RunReport report) {

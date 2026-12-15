@@ -42,6 +42,7 @@ public record SweepPlan(
     public static final int DEFAULT_STEPPED_WARMUP_SEC = 5;
     public static final int DEFAULT_STEPPED_MEASURE_SEC = 30;
     public static final int STEPPED_AUTO_MAX_CONNECTIONS = 100;
+    public static final int MAX_CONFIGURED_CONNECTIONS = 5_000;
     public static final int STEPPED_FIXED_QUEUES = 1;
     private static final long MAX_TARGET_RATE_MSG_PER_SEC = 10_000_000L;
 
@@ -72,36 +73,46 @@ public record SweepPlan(
             int payloadBytes,
             boolean xsdEnabled) {
 
-        String stopCondition = config.getOrDefault("stopCondition", "time").trim();
-        String rawMode = config.getOrDefault("runMode", "").trim().toUpperCase(Locale.ROOT);
+        Map<String, String> safeConfig = config != null ? config : Map.of();
+
+        String stopCondition = safeConfig.getOrDefault("stopCondition", "time").trim();
+        String rawMode = safeConfig.getOrDefault("runMode", "").trim().toUpperCase(Locale.ROOT);
         boolean isStepped = "THREAD_SWEEP".equals(rawMode)
                 || "STEPPED_BENCHMARK".equals(rawMode)
                 || "sweep".equalsIgnoreCase(stopCondition)
                 || "stepped".equalsIgnoreCase(stopCondition);
 
         long totalTargetRate = parseLong(
-                firstNonBlank(config.get("targetRateMsgPerSec"), config.get("targetRate")),
+                firstNonBlank(safeConfig.get("targetRateMsgPerSec"), safeConfig.get("targetRate")),
                 0L, 0L, MAX_TARGET_RATE_MSG_PER_SEC);
         long perThreadTargetRate = parseLong(
-                firstNonBlank(config.get("targetRatePerThreadMsgPerSec"), config.get("targetRatePerThread")),
+                firstNonBlank(safeConfig.get("targetRatePerThreadMsgPerSec"), safeConfig.get("targetRatePerThread")),
                 0L, 0L, MAX_TARGET_RATE_MSG_PER_SEC);
 
-        String customLabel = config.getOrDefault("runLabel", "").trim();
-        String testSetName = config.getOrDefault("testSetName", "").trim();
+        String customLabel = safeConfig.getOrDefault("runLabel", "").trim();
+        String testSetName = safeConfig.getOrDefault("testSetName", "").trim();
         String label = !customLabel.isEmpty()
                 ? customLabel
                 : (!testSetName.isEmpty()
                         ? testSetName + " · " + protocol
                         : buildDefaultLabel(protocol, role, payloadBytes, xsdEnabled, isStepped));
 
+        int clampedFallbackConns = Math.max(1, Math.min(MAX_CONFIGURED_CONNECTIONS, maxConnections));
+
         if (!isStepped) {
             boolean countBased = "messages".equalsIgnoreCase(stopCondition)
                     || "count".equalsIgnoreCase(stopCondition);
-            long targetMessages = parseLong(config.get("totalMessages"), 0L, 0L, Long.MAX_VALUE);
-            int durationSec = parseInt(config.get("duration"), 60, 1, 864_000);
+            long targetMessages = parseLong(safeConfig.get("totalMessages"), 0L, 0L, Long.MAX_VALUE);
+            int durationSec = parseInt(safeConfig.get("duration"), 60, 1, 864_000);
             int singleStepThreads = ("RECEIVER".equals(role) || "RESPONDER".equals(role))
                     ? queues * cThreads
                     : queues * pThreads;
+            int singleMaxConnections = parseInt(
+                    safeConfig.get("maxConnections"),
+                    clampedFallbackConns,
+                    1,
+                    MAX_CONFIGURED_CONNECTIONS
+            );
 
             return new SweepPlan(
                     "SINGLE_RUN",
@@ -111,7 +122,7 @@ public record SweepPlan(
                     List.of(Math.max(1, singleStepThreads)),
                     0,
                     durationSec,
-                    maxConnections,
+                    singleMaxConnections,
                     ConnectionScaling.FIXED_POOL,
                     ConsumerSweepPolicy.FIXED_HIGH,
                     totalTargetRate,
@@ -119,9 +130,15 @@ public record SweepPlan(
             );
         }
 
-        List<Integer> steps = parseSteps(config.get("sweepSteps"));
-        int warmupSec = parseInt(config.get("sweepWarmupSec"), DEFAULT_STEPPED_WARMUP_SEC, 0, 120);
-        int measureSec = parseInt(config.get("sweepMeasureSec"), DEFAULT_STEPPED_MEASURE_SEC, 5, 3_600);
+        List<Integer> steps = parseSteps(safeConfig.get("sweepSteps"));
+        int warmupSec = parseInt(safeConfig.get("sweepWarmupSec"), DEFAULT_STEPPED_WARMUP_SEC, 0, 120);
+        int measureSec = parseInt(safeConfig.get("sweepMeasureSec"), DEFAULT_STEPPED_MEASURE_SEC, 5, 3_600);
+        int steppedMaxConnections = parseInt(
+                firstNonBlank(safeConfig.get("sweepMaxConnections"), safeConfig.get("maxConnections")),
+                STEPPED_AUTO_MAX_CONNECTIONS,
+                1,
+                MAX_CONFIGURED_CONNECTIONS
+        );
 
         return new SweepPlan(
                 "THREAD_SWEEP",
@@ -131,7 +148,7 @@ public record SweepPlan(
                 steps,
                 warmupSec,
                 measureSec,
-                STEPPED_AUTO_MAX_CONNECTIONS,
+                steppedMaxConnections,
                 ConnectionScaling.SCALE_WITH_THREADS,
                 ConsumerSweepPolicy.MATCH_STEPS,
                 totalTargetRate,

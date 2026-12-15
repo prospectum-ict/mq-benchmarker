@@ -10,8 +10,8 @@ Security patches are released for the latest release on the active minor track:
 
 | Version | Supported | Java Baseline | Runtime Base Image |
 | :--- | :--- | :--- | :--- |
-| `0.7.1+` | Yes | Java 25 LTS | `gcr.io/distroless/java25-debian13:nonroot` |
-| `< 0.7.1` | No | — | Upgrade to `0.7.1` or newer |
+| `0.7.2+` | Yes | Java 25 LTS | `gcr.io/distroless/java25-debian13:nonroot` |
+| `< 0.7.2` | No | — | Upgrade to `0.7.2` or newer |
 
 ---
 
@@ -74,7 +74,7 @@ MQ Benchmarker includes technical controls designed to help regulated enterprise
 ```yaml
 services:
   mq-benchmarker:
-    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.1
+    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
@@ -139,3 +139,4 @@ spec:
           port: 5672    # AMQP 1.0
         - protocol: TCP
           port: 5671    # AMQP 1.0 TLS
+```

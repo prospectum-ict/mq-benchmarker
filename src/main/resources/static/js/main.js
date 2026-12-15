@@ -1,9 +1,12 @@
 import { apiGet, apiLogout } from './api.js';
 import { initBenchmarkView, syncBenchmarkProfiles } from './benchmarkView.js';
+import { hidePopover, initInfoTooltips } from './infoTooltips.js';
 import { initResultsView, openSavedRunById, refreshRunsHistory } from './resultsView.js';
 import { initSettingsView, prefillTestSetFromDraft } from './settingsView.js';
 
 function switchTab(tab) {
+    hidePopover();
+
     const isBenchmark = tab === 'benchmark';
     const isResults = tab === 'results';
     const isSettings = tab === 'settings';
@@ -51,6 +54,7 @@ async function bootstrap() {
         },
         onOpenReport: (runId) => openReportFromBenchmark(runId)
     });
+    initInfoTooltips();
     await initSettingsView(syncBenchmarkProfiles);
 }
 

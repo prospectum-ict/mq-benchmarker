@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing Git tag or ref to build and scan (e.g. v0.7.1)'
+        description: 'Existing Git tag or ref to build and scan (e.g. v0.7.2)'
         required: true
-        default: 'v0.7.1'
+        default: 'v0.7.2'
 
 permissions:
   contents: write
@@ -68,7 +68,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=MQ Benchmarker
             org.opencontainers.image.description=${{ env.OCI_DESCRIPTION }}
-            org.opencontainers.image.url=https://mqbenchmarker.com
+            org.opencontainers.image.url=[https://mqbenchmarker.com](https://mqbenchmarker.com)
             org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}#readme
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.vendor=Prospectum ICT B.V.
@@ -146,7 +146,7 @@ jobs:
           IMAGE_VER="${{ steps.meta.outputs.image_lower }}:${{ steps.meta.outputs.version }}"
           CURRENT_ID="$(docker image inspect --format='{{.Id}}' "${IMAGE_VER}")"
           if [[ "${CURRENT_ID}" != "${{ steps.verify.outputs.image_id }}" ]]; then
-            echo "ERROR: Local image ID changed after verification (${CURRENT_ID} != ${{ steps.verify.outputs.image_id }})"
+            echo "ERROR: Local image ID changed after verification (${CURRENT_ID} !=${{ steps.verify.outputs.image_id }})"
             exit 1
           fi
 

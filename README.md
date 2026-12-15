@@ -24,9 +24,9 @@ Designed for integration architects, platform engineers, and middleware teams, M
 
 ## Key Features
 
-- **Multi-Protocol Messaging:** Native support for **Apache Artemis** and **Red Hat AMQ Broker** over both **CORE** (`artemis-jakarta-client`) and **AMQP 1.0** (`qpid-jms-client`), driven by deterministic physical TCP connection striping (`ProducerConnectionSlot`), bounded Java 25 Virtual Thread connection management, and parallel per-queue listener containers.
-- **Stepped Benchmarks & Saturation Knee Detection:** Automatically ramp concurrency across configurable steps (e.g., `1, 5, 10, 20, 50, 100, 250, 500` symmetric `P / C` threads with per-step warmup and measurement windows) to pinpoint broker saturation knees against the best throughput achieved so far, reporting **Peak Throughput (`msg/s`)**, **Optimal Concurrency**, **Latency @ Optimal (`p95` & `p99`)**, and **Client CPU Headroom**.
-- **Transparent Latency Semantics, Open-Loop Pacing & Run Comparison:** Records `p50`, `p95`, `p99`, and `p99.9` percentiles alongside explicit **Effective Send Mode** metadata (`Sync Broker Ack`, `Sync TX Commit`, `Async Confirm Window`, `Async Socket Write`), honest whole-millisecond wall-clock transit reporting for `RECEIVER` runs, optional **Open-Loop target-rate pacing** with HdrHistogram Coordinated Omission correction, side-by-side historical run comparison, and **PNG**, **CSV**, or **JSON** exports.
+- **Multi-Protocol Messaging:** Native support for **Apache Artemis** and **Red Hat AMQ Broker** over both **CORE** (`artemis-jakarta-client`) and **AMQP 1.0** (`qpid-jms-client`), driven by deterministic physical TCP connection striping (`ProducerConnectionSlot`), configurable per-role connection caps (`Max Conn Cap`) with session-multiplexing previews, bounded Java 25 Virtual Thread connection management, and parallel per-queue listener containers.
+- **Stepped Benchmarks & Saturation Knee Detection:** Automatically ramp concurrency across configurable steps (e.g., `1, 5, 10, 20, 50, 100, 250, 500` symmetric `P / C` threads with per-step warmup and measurement windows, upfront total runtime calculation, and a synchronized live phase countdown) to pinpoint broker saturation knees against the best throughput achieved so far, reporting **Peak Throughput (`msg/s`)**, **Optimal Concurrency**, **Latency @ Optimal (`p95` & `p99`)**, and **Client CPU Headroom**.
+- **Transparent Latency Semantics, Open-Loop Pacing & Run Comparison:** Records `p50`, `p95`, `p99`, and `p99.9` percentiles alongside explicit **Effective Send Mode** metadata (`Sync Broker Ack`, `Sync TX Commit`, `Async Confirm Window`, `Async Socket Write`), contextual inline `ⓘ` methodology guidance, honest whole-millisecond wall-clock transit reporting for `RECEIVER` runs, optional **Open-Loop target-rate pacing** with HdrHistogram Coordinated Omission correction, side-by-side historical run comparison with bulk report management, and **PNG**, **CSV**, or **JSON** exports.
 - **Reusable Test Sets (`test-sets.json`):** Standardize repeatable capacity suites in **Settings -> Test Sets** with one-click presets, cloning, corruption-quarantine protection, and JSON import/export across environments.
 - **Live Client URI Builder & Fault-Tolerant HA/Failover:** Full-width real-time **Effective URI** bar with automatic secret masking, multi-node cluster/failover URI generation, 12 curated URI parameters, and resilient worker recovery (`RECONNECTING` state with exponential backoff and non-blocking abort/stop) that absorbs broker failover windows without aborting the run.
 - **Custom & Organization Default JMS Headers:** Define reusable default JMS properties (such as `messageId`, `conversationId`, `traceparent`, or `tenant_id`) in **Settings**, with non-destructive per-run overrides on the **Benchmark** view and zero-regex dynamic placeholders.
@@ -37,7 +37,7 @@ Designed for integration architects, platform engineers, and middleware teams, M
 
 ### 30-Second Local Sandbox (Zero-Config Demo)
 
-Don't have a test broker running yet? Spin up a localhost-bound **Apache Artemis** broker alongside a hardened **MQ Benchmarker v0.7.1** instance in two commands:
+Don't have a test broker running yet? Spin up a localhost-bound **Apache Artemis** broker alongside a hardened **MQ Benchmarker v0.7.2** instance in two commands:
 
 ```bash
 curl -sSLO [https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml](https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml)
@@ -72,7 +72,7 @@ docker run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=admin \
   -e APP_ADMIN_PASS="${APP_ADMIN_PASS:?Set APP_ADMIN_PASS (>= 12 chars)}" \
   -e APP_MASTER_KEY="${APP_MASTER_KEY:?Set APP_MASTER_KEY}" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.7.1
+  ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
 ```
 
 Open `http://localhost:8080` and sign in with your configured credentials.
@@ -90,7 +90,7 @@ podman run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=mqbench \
   -e APP_ADMIN_PASS="${APP_ADMIN_PASS:?Set APP_ADMIN_PASS (>= 12 chars)}" \
   -e APP_MASTER_KEY="${APP_MASTER_KEY:?Set APP_MASTER_KEY}" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.7.1
+  ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
 ```
 
 If your organization prefers mounting a specific host directory instead of a named volume, append `:Z,U` so Podman maps directory ownership to the container's rootless `nonroot` user (`65532:65532`):
@@ -102,7 +102,7 @@ podman run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=mqbench \
   -e APP_ADMIN_PASS="${APP_ADMIN_PASS:?Set APP_ADMIN_PASS (>= 12 chars)}" \
   -e APP_MASTER_KEY="${APP_MASTER_KEY:?Set APP_MASTER_KEY}" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.7.1
+  ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
 ```
 
 ### Hardened Docker Compose / Podman Compose (Read-Only RootFS)
@@ -110,7 +110,7 @@ podman run -d --name mq-benchmarker \
 ```yaml
 services:
   mq-benchmarker:
-    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.1
+    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
     container_name: mq-benchmarker
     read_only: true
     tmpfs:
@@ -159,9 +159,9 @@ volumes:
 
 **Configurable workload controls:**
 - **Queue Sharding:** Use `{n}` in queue patterns (e.g., `benchmark.q.{n}` with `Queues = 10` expands to `benchmark.q.1` .. `benchmark.q.10` with balanced 1-to-1 producer and consumer distribution).
-- **Concurrency & Physical Connections:** Independent settings for `Max Connections`, `Producer Threads`, and `Consumer Threads`.
+- **Concurrency & Physical Connections:** Independent settings for `Max Connections` (or `Max Conn Cap` per role during stepped sweeps, defaulting to `100` with live session-multiplexing calculation), `Producer Threads`, and `Consumer Threads`.
 - **Delivery Semantics & Safe Purge Default:** Choose `Persistent` vs. `Non-Persistent` delivery, `Transactional` vs. `Auto-Acknowledge`, custom payload sizes in bytes, and optional pre-run queue draining (`Purge Before Start`, which defaults strictly to `false` across UI, API, and Test Sets).
-- **Analytics & Run Comparison:** Inspect every completed run across **Scaling & Saturation** and **1s Timeline & Failover** charts (`p50` / `p95` / `p99`), compare up to three saved runs side-by-side, or export evidence directly as **PNG**, **CSV**, or **JSON**.
+- **Analytics & Run Comparison:** Inspect every completed run across **Scaling & Saturation** and **1s Timeline & Failover** charts (`p50` / `p95` / `p99`), compare up to three saved runs side-by-side, bulk-delete historical reports, or export evidence directly as **PNG**, **CSV**, or **JSON**.
 
 ---
 
@@ -293,8 +293,8 @@ APP_SECURITY_PASSWORD="LocalDev#StrongPass2026!" ./mvnw spring-boot:run
 ### Build Container Image & Run Hardening Verification Suite
 
 ```bash
-docker build -t mq-benchmarker:0.7.1 .
-./verify-hardening.sh mq-benchmarker:0.7.1
+docker build -t mq-benchmarker:0.7.2 .
+./verify-hardening.sh mq-benchmarker:0.7.2
 ```
 
 `verify-hardening.sh` verifies fail-fast default-password rejection, launches an ephemeral `--read-only` / `--cap-drop=ALL` container, and validates Distroless shell absence, `65532:65532` execution, `/app/sbom.cdx.json`, HTTP security headers, CSRF rotation, locked driver plugin APIs, stored credential binding, SSRF/transport blocking, and `/data/audit.log` NDJSON formatting.

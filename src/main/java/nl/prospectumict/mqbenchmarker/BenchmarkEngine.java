@@ -284,6 +284,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         final String role;
         final SweepPlan plan;
         final int queues;
+        final int maxConnectionsCeiling;
         final int payloadSize;
         final boolean xsdEnabled;
         final boolean measureInJvmTransit;
@@ -312,6 +313,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         final AtomicLong producedCount = new AtomicLong(0);
         final AtomicLong consumedCount = new AtomicLong(0);
         final AtomicLong claimedMessages = new AtomicLong(0);
+        final AtomicLong purgedMessages = new AtomicLong(0);
         final AtomicLong lastReconnectLogMs = new AtomicLong(0);
         final AtomicLong producerIntervalNanos = new AtomicLong(0);
 
@@ -322,6 +324,10 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
 
         volatile String phase;
         volatile int stepIndex = 0;
+        volatile int completedElapsedSec = 0;
+        volatile int phaseStartElapsedSec = 0;
+        volatile int currentPhasePlannedSec = 0;
+        volatile long purgeStartTimeMs = 0L;
         volatile int activeThreads = 0;
         volatile int activeProducerThreads = 0;
         volatile int activeConsumerThreads = 0;
@@ -337,6 +343,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 String role,
                 SweepPlan plan,
                 int queues,
+                int maxConnectionsCeiling,
                 int payloadSize,
                 boolean xsdEnabled,
                 boolean doPurge,
@@ -349,6 +356,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             this.role = role;
             this.plan = plan;
             this.queues = queues;
+            this.maxConnectionsCeiling = maxConnectionsCeiling;
             this.payloadSize = payloadSize;
             this.xsdEnabled = xsdEnabled;
             this.measureInJvmTransit = measureInJvmTransit;
@@ -362,7 +370,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             this.telemetry = new RunTelemetryCollector(role);
             this.orchestrator = new SweepOrchestrator();
             this.purging.set(doPurge);
-            this.phase = doPurge ? "PURGING" : "INIT";
+            this.phase = doPurge ? "PURGING" : "CONNECTING";
             this.activeQueues = queues;
             this.replySendersByThread = ThreadLocal.withInitial(() -> {
                 CachedReplySender sender = new CachedReplySender();
@@ -490,7 +498,12 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             final boolean usesReplyQueues = "REQUESTER".equals(role) || "RESPONDER".equals(role);
 
             final int configuredQueues = parseInt(config.get("queues"), 1, 1, 500);
-            final int configuredMaxConnections = parseInt(config.get("maxConnections"), 100, 1, 5000);
+            final int configuredMaxConnections = parseInt(
+                    config.get("maxConnections"),
+                    SweepPlan.STEPPED_AUTO_MAX_CONNECTIONS,
+                    1,
+                    SweepPlan.MAX_CONFIGURED_CONNECTIONS
+            );
             final int pThreads = parseInt(config.get("producerThreads"), 1, 1, 1000);
             final int cThreads = parseInt(config.get("consumerThreads"), 1, 1, 1000);
             final int payloadSize = parseInt(config.get("payloadSize"), 1024, 1, 10_485_760);
@@ -545,9 +558,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             final int queues = plan.isStepped()
                     ? parseOptionalInt(config.get("sweepQueues"), configuredQueues, 1, 500)
                     : Math.max(1, configuredQueues);
-            final int maxConnections = plan.isStepped()
-                    ? parseOptionalInt(config.get("sweepMaxConnections"), plan.configuredMaxConnections(), 1, 5000)
-                    : configuredMaxConnections;
+            final int maxConnections = plan.configuredMaxConnections();
 
             if (queues > 1 && !queuePattern.contains("{n}")) {
                 addUiLog("[INFO] Pattern '" + queuePattern + "' has no {n}; appending .1.." + queues + " automatically.");
@@ -599,6 +610,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     role,
                     plan,
                     queues,
+                    maxConnections,
                     payloadSize,
                     compiledEnvelope != null,
                     doPurge,
@@ -706,6 +718,8 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             }
 
             if (ctx.purging.get()) {
+                ctx.phase = "PURGING";
+                ctx.purgeStartTimeMs = System.currentTimeMillis();
                 drainQueuesParallel(ctx, queues, queuePattern, replyQueuePattern, usesReplyQueues);
                 ctx.purging.set(false);
                 if (ctx.isActive()) {
@@ -720,6 +734,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             ctx.producedCount.set(0);
             ctx.consumedCount.set(0);
             ctx.claimedMessages.set(0);
+            ctx.completedElapsedSec = 0;
+            ctx.phaseStartElapsedSec = 0;
+            ctx.currentPhasePlannedSec = 0;
             ctx.inFlightRequestNanos.clear();
             ctx.measureStartTimeMs = System.currentTimeMillis();
 
@@ -728,13 +745,39 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     ? "1 (" + firstQueue + ")"
                     : queues + " (" + firstQueue + " .. " + resolveQueueName(queuePattern, queues, queues) + ")";
             String runTypeLabel = ctx.plan.isStepped() ? "Stepped Benchmark" : "Single Run";
+            String connCapTag = " | Max Conns: " + maxConnections + "/side";
             String pacingTag = ctx.plan.isOpenLoop()
                     ? " | Open-Loop target=" + ctx.configuredTargetRate + " msg/s"
                     : "";
             addUiLog("[RUN] Starting " + runTypeLabel + "! Role: " + ctx.role
-                    + " | Queue(s): " + queueDesc + pacingTag);
+                    + " | Queue(s): " + queueDesc + connCapTag + pacingTag);
 
             WorkloadStepController stepController = new WorkloadStepController() {
+                @Override
+                public void onBeforeStepScaling(
+                        int stepNumber,
+                        int totalSteps,
+                        int targetThreads,
+                        int targetConnections) {
+                    ctx.stepIndex = stepNumber;
+                    ctx.phase = "SCALING";
+                    ctx.currentPhasePlannedSec = 0;
+                }
+
+                @Override
+                public void onPhaseEntered(
+                        int stepNumber,
+                        int totalSteps,
+                        String phase,
+                        int plannedPhaseDurationSec,
+                        int completedElapsedSec) {
+                    ctx.stepIndex = stepNumber;
+                    ctx.phase = phase;
+                    ctx.completedElapsedSec = completedElapsedSec;
+                    ctx.phaseStartElapsedSec = completedElapsedSec;
+                    ctx.currentPhasePlannedSec = plannedPhaseDurationSec;
+                }
+
                 @Override
                 public void applyStepScaling(int stepThreads, int targetConnections) {
                     int cappedConns = Math.min(stepThreads, maxConnections);
@@ -799,6 +842,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                         ctx.latestTick = tick;
                         ctx.phase = tick.phase();
                         ctx.stepIndex = tick.stepIndex();
+                        ctx.completedElapsedSec = tick.elapsedSec();
                         ctx.currentProducedRate = tick.sentPerSec();
                         ctx.currentConsumedRate = tick.recvPerSec();
                     }
@@ -939,7 +983,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 }
                 activeProducerConns = scaleProducerConnectionSlots(ctx, desiredProducerConns);
                 scaleProducerWorkers(
-                        ctx, stepThreads, queues, maxConnectionsCeiling,
+                        ctx, stepThreads, queues,
                         queuePattern, replyQueuePattern, usesReplyQueues,
                         payloadSize, txEnabled, persistent, compiledEnvelope, compiledHeaders,
                         maxProducerRecoveryAttempts);
@@ -1098,7 +1142,6 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             RunContext ctx,
             int targetProducerThreads,
             int queues,
-            int maxConnectionsCeiling,
             String queuePattern,
             String replyQueuePattern,
             boolean usesReplyQueues,
@@ -1116,7 +1159,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         while (ctx.producerWorkers.size() < targetProducerThreads && ctx.isActive()) {
             int idx = ctx.producerWorkers.size();
             int queueIdx = (idx % queues) + 1;
-            int slotIdx = (idx % maxConnectionsCeiling) % ctx.producerConnectionSlots.size();
+            int slotIdx = idx % ctx.producerConnectionSlots.size();
             ProducerConnectionSlot connectionSlot = ctx.producerConnectionSlots.get(slotIdx);
 
             String reqQueueName = resolveQueueName(queuePattern, queueIdx, queues);
@@ -1342,7 +1385,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             workerIndices.add(w);
         }
 
-        AtomicLong totalDrained = new AtomicLong(0);
+        ctx.purgedMessages.set(0L);
         runBoundedVirtualTasks(ctx, workerIndices, PURGE_VIRTUAL_THREAD_CONCURRENCY, workerIdx -> {
             if (!ctx.purging.get() || !ctx.isActive()) {
                 return;
@@ -1355,12 +1398,8 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                      qIdx += workerCount) {
                     Queue queue = session.createQueue(targetQueues.get(qIdx));
                     try (MessageConsumer consumer = session.createConsumer(queue)) {
-                        long drained = 0;
                         while (ctx.purging.get() && ctx.isActive() && consumer.receive(100L) != null) {
-                            drained++;
-                        }
-                        if (drained > 0) {
-                            totalDrained.addAndGet(drained);
+                            ctx.purgedMessages.incrementAndGet();
                         }
                     } catch (Exception ignored) {
                     }
@@ -1370,7 +1409,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         });
 
         if (ctx.isActive()) {
-            addUiLog("[OK] Purge complete! Total of " + totalDrained.get() + " old messages removed.");
+            addUiLog("[OK] Purge complete! Total of " + ctx.purgedMessages.get() + " old messages removed.");
         }
     }
 
@@ -1785,14 +1824,32 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 || (ctx != null && ctx.purging.get());
         boolean stopping = state == EngineLifecycleState.STOPPING;
 
-        long remaining = 0;
-        if (running && !purging && ctx != null && !ctx.plan.countBased()
-                && ctx.plan.totalPlannedDurationSec() > 0 && ctx.measureStartTimeMs > 0) {
-            long elapsed = (System.currentTimeMillis() - ctx.measureStartTimeMs) / 1_000L;
-            remaining = Math.max(0L, ctx.plan.totalPlannedDurationSec() - elapsed);
+        int totalPlannedDurationSec = ctx != null ? ctx.plan.totalPlannedDurationSec() : 0;
+        int completedElapsedSec = ctx != null ? ctx.completedElapsedSec : 0;
+        boolean countBased = ctx != null && ctx.plan.countBased();
+        long targetMessageCount = ctx != null ? ctx.plan.targetMessageCount() : 0L;
+
+        // Tick-synchronized remaining duration: freezes cleanly during PURGING and SCALING
+        long remaining = 0L;
+        if (running && !countBased && totalPlannedDurationSec > 0) {
+            remaining = Math.max(0L, totalPlannedDurationSec - completedElapsedSec);
         }
 
+        int phaseRemainingSec = 0;
+        if (running && !purging && ctx != null && ctx.currentPhasePlannedSec > 0
+                && ("WARMUP".equals(ctx.phase) || "MEASURING".equals(ctx.phase))) {
+            int elapsedInPhase = Math.max(0, completedElapsedSec - ctx.phaseStartElapsedSec);
+            phaseRemainingSec = Math.max(0, ctx.currentPhasePlannedSec - elapsedInPhase);
+        }
+
+        long purgeElapsedSec = (purging && ctx != null && ctx.purgeStartTimeMs > 0L)
+                ? Math.max(0L, (System.currentTimeMillis() - ctx.purgeStartTimeMs) / 1_000L)
+                : 0L;
+
         TelemetryTick tick = ctx != null ? ctx.latestTick : null;
+        String effectivePhase = stopping
+                ? "STOPPING"
+                : (purging ? "PURGING" : (ctx != null ? ctx.phase : "IDLE"));
 
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("lifecycleState", state.name());
@@ -1805,17 +1862,25 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         stats.put("producedRate", ctx != null ? ctx.currentProducedRate : 0L);
         stats.put("consumedRate", ctx != null ? ctx.currentConsumedRate : 0L);
         stats.put("timeRemaining", remaining);
+        stats.put("totalPlannedDurationSec", totalPlannedDurationSec);
+        stats.put("elapsedSec", completedElapsedSec);
+        stats.put("phaseRemainingSec", phaseRemainingSec);
+        stats.put("countBased", countBased);
+        stats.put("targetMessageCount", targetMessageCount);
+        stats.put("purgedMessages", ctx != null ? ctx.purgedMessages.get() : 0L);
+        stats.put("purgeElapsedSec", purgeElapsedSec);
         stats.put("logs", new ArrayList<>(uiLogs));
 
         stats.put("role", ctx != null ? ctx.role : "BOTH");
         stats.put("runMode", ctx != null ? ctx.plan.mode() : "SINGLE_RUN");
-        stats.put("phase", stopping ? "STOPPING" : (ctx != null ? ctx.phase : "IDLE"));
+        stats.put("phase", effectivePhase);
         stats.put("sweepStepIndex", ctx != null ? ctx.stepIndex : 0);
         stats.put("sweepTotalSteps", ctx != null ? ctx.plan.threadSteps().size() : 0);
         stats.put("activeThreads", running && ctx != null ? ctx.activeThreads : 0);
         stats.put("activeProducerThreads", running && ctx != null ? ctx.activeProducerThreads : 0);
         stats.put("activeConsumerThreads", running && ctx != null ? ctx.activeConsumerThreads : 0);
         stats.put("activeConnections", running && ctx != null ? ctx.activeConnections : 0);
+        stats.put("configuredMaxConnections", ctx != null ? ctx.maxConnectionsCeiling : 0);
         stats.put("activeQueues", running && ctx != null ? ctx.activeQueues : 0);
         stats.put("p50Micros", tick != null ? tick.p50Micros() : 0.0);
         stats.put("p95Micros", tick != null ? tick.p95Micros() : 0.0);

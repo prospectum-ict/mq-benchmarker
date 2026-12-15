@@ -31,6 +31,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -39,12 +40,32 @@ import java.util.function.Consumer;
 
 public final class SweepOrchestrator {
 
+    private static final DateTimeFormatter RUN_ID_TIMESTAMP_FORMATTER =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
+
     public interface WorkloadStepController {
         void applyStepScaling(int stepThreads, int targetConnections);
         int currentActiveThreads();
         int currentActiveConnections();
         boolean isCountTargetReached();
         void onStepTransitionLog(String message);
+
+        default void onBeforeStepScaling(
+                int stepNumber,
+                int totalSteps,
+                int targetThreads,
+                int targetConnections) {
+            // Optional hook for live status / countdown synchronization
+        }
+
+        default void onPhaseEntered(
+                int stepNumber,
+                int totalSteps,
+                String phase,
+                int plannedPhaseDurationSec,
+                int completedElapsedSec) {
+            // Optional hook for live status / countdown synchronization
+        }
 
         default String describeActiveConcurrency() {
             int t = currentActiveThreads();
@@ -73,42 +94,60 @@ public final class SweepOrchestrator {
             WorkloadStepController controller,
             Consumer<TelemetryTick> tickListener) {
 
+        Objects.requireNonNull(plan, "plan must not be null");
+        Objects.requireNonNull(telemetry, "telemetry must not be null");
+        Objects.requireNonNull(controller, "controller must not be null");
+        Consumer<TelemetryTick> safeTickListener = tickListener != null ? tickListener : tick -> {};
+
         String reportRunId = generateReportRunId();
         String startedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         List<TelemetryTick> timeline = new ArrayList<>();
         List<SweepStepSummary> stepSummaries = new ArrayList<>();
         boolean wallClockMs = workloadMeta != null && "ms".equalsIgnoreCase(workloadMeta.latencyUnit());
+        int totalSteps = plan.threadSteps().size();
 
         int elapsedSec = 0;
 
-        for (int stepIdx = 0; stepIdx < plan.threadSteps().size() && !stopRequested.get(); stepIdx++) {
+        for (int stepIdx = 0; stepIdx < totalSteps && !stopRequested.get(); stepIdx++) {
+            int stepNumber = stepIdx + 1;
             int targetThreads = plan.threadSteps().get(stepIdx);
             int targetConns = (plan.connectionScaling() == ConnectionScaling.SCALE_WITH_THREADS)
                     ? Math.min(targetThreads, plan.configuredMaxConnections())
                     : plan.configuredMaxConnections();
 
+            controller.onBeforeStepScaling(stepNumber, totalSteps, targetThreads, targetConns);
             controller.applyStepScaling(targetThreads, targetConns);
+
+            if (stopRequested.get()) {
+                break;
+            }
 
             if (plan.isStepped()) {
                 int qCount = workloadMeta != null ? workloadMeta.queues() : 1;
                 int actualConns = controller.currentActiveConnections();
-                controller.onStepTransitionLog("[STEPPED] Step " + (stepIdx + 1) + "/"
-                        + plan.threadSteps().size() + ": scaled to " + controller.describeActiveConcurrency()
+                controller.onStepTransitionLog("[STEPPED] Step " + stepNumber + "/"
+                        + totalSteps + ": scaled to " + controller.describeActiveConcurrency()
                         + " (" + actualConns + " max conn(s)/side, "
                         + qCount + (qCount == 1 ? " queue)." : " queues)."));
             }
 
+            // Discard traffic and latency accumulated while connections/threads were scaling
+            telemetry.beginStepWarmup();
+
             // 1. Warmup / stabilization phase
-            for (int w = 0; w < plan.warmupSecPerStep() && !stopRequested.get(); w++) {
-                if (!awaitNextSecondOrStop(controller)) {
-                    break;
+            if (plan.warmupSecPerStep() > 0 && !stopRequested.get()) {
+                controller.onPhaseEntered(stepNumber, totalSteps, "WARMUP", plan.warmupSecPerStep(), elapsedSec);
+                for (int w = 0; w < plan.warmupSecPerStep() && !stopRequested.get(); w++) {
+                    if (!awaitNextSecondOrStop(controller, false)) {
+                        break;
+                    }
+                    elapsedSec++;
+                    TelemetryTick tick = telemetry.harvestTick(
+                            elapsedSec, "WARMUP", stepNumber,
+                            controller.currentActiveThreads(), controller.currentActiveConnections());
+                    timeline.add(tick);
+                    safeTickListener.accept(tick);
                 }
-                elapsedSec++;
-                TelemetryTick tick = telemetry.harvestTick(
-                        elapsedSec, "WARMUP", stepIdx + 1,
-                        controller.currentActiveThreads(), controller.currentActiveConnections());
-                timeline.add(tick);
-                tickListener.accept(tick);
             }
 
             if (stopRequested.get()) {
@@ -117,34 +156,37 @@ public final class SweepOrchestrator {
 
             // 2. Measurement phase
             telemetry.beginStepMeasurement();
+            int plannedMeasureSec = plan.countBased() ? 0 : plan.measureSecPerStep();
+            controller.onPhaseEntered(stepNumber, totalSteps, "MEASURING", plannedMeasureSec, elapsedSec);
+
             if (plan.countBased()) {
-                while (!stopRequested.get() && !controller.isCountTargetReached()) {
-                    boolean fullSecond = awaitNextSecondOrStop(controller);
-                    if (fullSecond || controller.isCountTargetReached()) {
+                do {
+                    boolean fullSecond = awaitNextSecondOrStop(controller, true);
+                    if (!stopRequested.get() && (fullSecond || controller.isCountTargetReached())) {
                         elapsedSec++;
                         TelemetryTick tick = telemetry.harvestTick(
-                                elapsedSec, "MEASURING", 1,
+                                elapsedSec, "MEASURING", stepNumber,
                                 controller.currentActiveThreads(), controller.currentActiveConnections());
                         timeline.add(tick);
-                        tickListener.accept(tick);
+                        safeTickListener.accept(tick);
                     }
                     if (controller.isCountTargetReached()) {
                         controller.onStepTransitionLog("[LIMIT] Target count of "
                                 + plan.targetMessageCount() + " messages reached. Initiating shutdown.");
                         break;
                     }
-                }
+                } while (!stopRequested.get() && !controller.isCountTargetReached());
             } else {
                 for (int m = 0; m < plan.measureSecPerStep() && !stopRequested.get(); m++) {
-                    if (!awaitNextSecondOrStop(controller)) {
+                    if (!awaitNextSecondOrStop(controller, false)) {
                         break;
                     }
                     elapsedSec++;
                     TelemetryTick tick = telemetry.harvestTick(
-                            elapsedSec, "MEASURING", stepIdx + 1,
+                            elapsedSec, "MEASURING", stepNumber,
                             controller.currentActiveThreads(), controller.currentActiveConnections());
                     timeline.add(tick);
-                    tickListener.accept(tick);
+                    safeTickListener.accept(tick);
                 }
             }
 
@@ -157,7 +199,7 @@ public final class SweepOrchestrator {
                     controller.onStepTransitionLog(String.format(
                             Locale.ROOT,
                             "[STEPPED] Step %d result (%s): %.1f msg/s | p95=%s | p99=%s | CPU=%.1f%%",
-                            stepIdx + 1,
+                            stepNumber,
                             controller.describeActiveConcurrency(),
                             summary.primaryMsgPerSec(),
                             formatStepLatencyMs(summary.p95Micros(), wallClockMs),
@@ -189,9 +231,9 @@ public final class SweepOrchestrator {
         );
     }
 
-    private boolean awaitNextSecondOrStop(WorkloadStepController controller) {
+    private boolean awaitNextSecondOrStop(WorkloadStepController controller, boolean checkCountTarget) {
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-        while (!stopRequested.get() && !controller.isCountTargetReached()) {
+        while (!stopRequested.get() && !(checkCountTarget && controller.isCountTargetReached())) {
             long remainingNanos = deadlineNanos - System.nanoTime();
             if (remainingNanos <= 0L) {
                 return true;
@@ -199,10 +241,11 @@ public final class SweepOrchestrator {
             long waitMs = Math.min(100L, TimeUnit.NANOSECONDS.toMillis(remainingNanos) + 1L);
             try {
                 if (stopSignal.await(waitMs, TimeUnit.MILLISECONDS)) {
-                    return !stopRequested.get() && controller.isCountTargetReached();
+                    return !stopRequested.get() && checkCountTarget && controller.isCountTargetReached();
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                stopRequested.set(true);
                 return false;
             }
         }
@@ -267,9 +310,7 @@ public final class SweepOrchestrator {
     }
 
     private static String generateReportRunId() {
-        String ts = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
-                .withZone(ZoneOffset.UTC)
-                .format(Instant.now());
+        String ts = RUN_ID_TIMESTAMP_FORMATTER.format(Instant.now());
         return ts + "_" + UUID.randomUUID().toString().substring(0, 6);
     }
 }

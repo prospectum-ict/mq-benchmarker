@@ -27,6 +27,9 @@ import java.util.concurrent.atomic.LongAdder;
 public final class RunTelemetryCollector {
 
     private static final long MAX_COORDINATED_OMISSION_BACKFILL_SAMPLES = 10_000L;
+    private static final long MAX_RECORDABLE_LATENCY_MICROS = Long.MAX_VALUE / 2L;
+    private static final long MAX_SAFE_TRANSIT_MILLIS = MAX_RECORDABLE_LATENCY_MICROS / 1_000L;
+    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
 
     private final String role;
     private final Recorder latencyRecorder = new Recorder(3);
@@ -43,18 +46,22 @@ public final class RunTelemetryCollector {
     private final LongAdder tickReconnects = new LongAdder();
     private final LongAdder clockSkewSamples = new LongAdder();
 
-    private long stepDurationMillis = 0;
+    private long stepDurationMillis = 0L;
     private int stepTickCount = 0;
-    private long stepSentTotal = 0;
-    private long stepRecvTotal = 0;
-    private long stepPrimaryBytesTotal = 0;
-    private long stepErrorsTotal = 0;
-    private long stepReconnectsTotal = 0;
+    private long stepSentTotal = 0L;
+    private long stepRecvTotal = 0L;
+    private long stepPrimaryBytesTotal = 0L;
+    private long stepErrorsTotal = 0L;
+    private long stepReconnectsTotal = 0L;
     private double stepCpuSum = 0.0;
-    private long stepPhaseStartNanos = System.nanoTime();
+    private long stepPhaseStartNanos;
+    private long lastTickNanos;
 
     public RunTelemetryCollector(String role) {
         this.role = role != null ? role : "BOTH";
+        long now = System.nanoTime();
+        this.stepPhaseStartNanos = now;
+        this.lastTickNanos = now;
     }
 
     /**
@@ -98,7 +105,9 @@ public final class RunTelemetryCollector {
             latencyRecorder.recordValue(0L);
             return;
         }
-        long quantizedMicros = Math.min(Long.MAX_VALUE / 2L, transitMillis * 1_000L);
+        long quantizedMicros = (transitMillis >= MAX_SAFE_TRANSIT_MILLIS)
+                ? MAX_RECORDABLE_LATENCY_MICROS
+                : transitMillis * 1_000L;
         recordLatencySample(quantizedMicros);
     }
 
@@ -107,13 +116,14 @@ public final class RunTelemetryCollector {
     }
 
     private void recordLatencySample(long latencyMicros) {
+        long safeMicros = Math.clamp(latencyMicros, 0L, MAX_RECORDABLE_LATENCY_MICROS);
         long expected = this.expectedIntervalMicros;
-        if (expected > 0L && latencyMicros > expected) {
-            long minSafeInterval = Math.max(1L, latencyMicros / MAX_COORDINATED_OMISSION_BACKFILL_SAMPLES);
+        if (expected > 0L && safeMicros > expected) {
+            long minSafeInterval = Math.max(1L, safeMicros / MAX_COORDINATED_OMISSION_BACKFILL_SAMPLES);
             long effectiveExpected = Math.max(expected, minSafeInterval);
-            latencyRecorder.recordValueWithExpectedInterval(latencyMicros, effectiveExpected);
+            latencyRecorder.recordValueWithExpectedInterval(safeMicros, effectiveExpected);
         } else {
-            latencyRecorder.recordValue(latencyMicros);
+            latencyRecorder.recordValue(safeMicros);
         }
     }
 
@@ -126,27 +136,41 @@ public final class RunTelemetryCollector {
     }
 
     /**
+     * Discards traffic, errors, and latency samples accumulated during connection or thread
+     * scaling transitions and anchors the monotonic clock for the first warmup tick.
+     */
+    public synchronized void beginStepWarmup() {
+        resetTickWindow(System.nanoTime());
+    }
+
+    /**
      * Resets all step accumulators on the exact transition from WARMUP to MEASURING.
      */
     public synchronized void beginStepMeasurement() {
-        intervalHistogram = latencyRecorder.getIntervalHistogram(intervalHistogram);
+        long nowNanos = System.nanoTime();
+        resetTickWindow(nowNanos);
         stepHistogram.reset();
+
+        stepDurationMillis = 0L;
+        stepTickCount = 0;
+        stepSentTotal = 0L;
+        stepRecvTotal = 0L;
+        stepPrimaryBytesTotal = 0L;
+        stepErrorsTotal = 0L;
+        stepReconnectsTotal = 0L;
+        stepCpuSum = 0.0;
+        stepPhaseStartNanos = nowNanos;
+    }
+
+    private void resetTickWindow(long anchorNanos) {
+        intervalHistogram = latencyRecorder.getIntervalHistogram(intervalHistogram);
         tickSent.reset();
         tickRecv.reset();
         tickSentBytes.reset();
         tickRecvBytes.reset();
         tickErrors.reset();
         tickReconnects.reset();
-
-        stepDurationMillis = 0;
-        stepTickCount = 0;
-        stepSentTotal = 0;
-        stepRecvTotal = 0;
-        stepPrimaryBytesTotal = 0;
-        stepErrorsTotal = 0;
-        stepReconnectsTotal = 0;
-        stepCpuSum = 0.0;
-        stepPhaseStartNanos = System.nanoTime();
+        lastTickNanos = anchorNanos;
     }
 
     public synchronized TelemetryTick harvestTick(
@@ -156,14 +180,23 @@ public final class RunTelemetryCollector {
             int activeThreads,
             int activeConnections) {
 
-        long sent = tickSent.sumThenReset();
-        long recv = tickRecv.sumThenReset();
-        long sBytes = tickSentBytes.sumThenReset();
-        long rBytes = tickRecvBytes.sumThenReset();
+        long nowNanos = System.nanoTime();
+        long tickElapsedNanos = Math.max(1L, nowNanos - lastTickNanos);
+        lastTickNanos = nowNanos;
+        double rateWindowSec = Math.max(1.0, tickElapsedNanos / NANOS_PER_SECOND);
+
+        long rawSent = tickSent.sumThenReset();
+        long rawRecv = tickRecv.sumThenReset();
+        long rawSentBytes = tickSentBytes.sumThenReset();
+        long rawRecvBytes = tickRecvBytes.sumThenReset();
         long errors = tickErrors.sumThenReset();
         long reconnects = tickReconnects.sumThenReset();
 
-        long primaryBytes = isConsumerPrimaryRole() ? rBytes : sBytes;
+        long rawPrimaryBytes = isConsumerPrimaryRole() ? rawRecvBytes : rawSentBytes;
+        long sentPerSec = Math.round(rawSent / rateWindowSec);
+        long recvPerSec = Math.round(rawRecv / rateWindowSec);
+        long bytesPerSec = Math.round(rawPrimaryBytes / rateWindowSec);
+
         intervalHistogram = latencyRecorder.getIntervalHistogram(intervalHistogram);
         boolean hasSamples = intervalHistogram.getTotalCount() > 0;
 
@@ -174,10 +207,10 @@ public final class RunTelemetryCollector {
         if ("MEASURING".equals(phase)) {
             stepHistogram.add(intervalHistogram);
             stepTickCount++;
-            stepDurationMillis = Math.max(1L, (System.nanoTime() - stepPhaseStartNanos) / 1_000_000L);
-            stepSentTotal += sent;
-            stepRecvTotal += recv;
-            stepPrimaryBytesTotal += primaryBytes;
+            stepDurationMillis = Math.max(1L, (nowNanos - stepPhaseStartNanos) / 1_000_000L);
+            stepSentTotal += rawSent;
+            stepRecvTotal += rawRecv;
+            stepPrimaryBytesTotal += rawPrimaryBytes;
             stepErrorsTotal += errors;
             stepReconnectsTotal += reconnects;
             stepCpuSum += cpuPct;
@@ -189,9 +222,9 @@ public final class RunTelemetryCollector {
                 stepIndex,
                 activeThreads,
                 activeConnections,
-                sent,
-                recv,
-                primaryBytes,
+                sentPerSec,
+                recvPerSec,
+                bytesPerSec,
                 hasSamples ? intervalHistogram.getValueAtPercentile(50.0) : 0.0,
                 hasSamples ? intervalHistogram.getValueAtPercentile(95.0) : 0.0,
                 hasSamples ? intervalHistogram.getValueAtPercentile(99.0) : 0.0,
@@ -233,7 +266,7 @@ public final class RunTelemetryCollector {
     }
 
     public synchronized boolean hasMeasuredTraffic() {
-        return stepTickCount > 0 && (stepSentTotal > 0 || stepRecvTotal > 0);
+        return stepTickCount > 0 && (stepSentTotal > 0L || stepRecvTotal > 0L);
     }
 
     private boolean isConsumerPrimaryRole() {

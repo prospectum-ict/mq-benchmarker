@@ -10,11 +10,15 @@ import { applyProfileUriTuning, getUriTuningConfig, initUriModal, refreshUriPrev
 
 const STANDARD_PAYLOAD_VALUES = new Set(['512', '1024', '2048', '4096', '8192', '16384', '65536']);
 const DEFAULT_STEPPED_STEPS = '1, 5, 10, 20, 50, 100, 250, 500';
+const DEFAULT_STEPPED_STEPS_ARRAY = [1, 5, 10, 20, 50, 100, 250, 500];
 const DEFAULT_STEPPED_WARMUP_SEC = 5;
 const DEFAULT_STEPPED_MEASURE_SEC = 30;
+const DEFAULT_MAX_CONNECTIONS = 100;
+const MAX_CONFIGURED_CONNECTIONS = 5000;
 
-const STEPPED_MANAGED_IDS = ['maxConnections', 'producerThreads', 'consumerThreads'];
-const STEPPED_TOOLTIP = 'Managed automatically by Stepped Benchmark (symmetric P/C threads per step, up to 100 connections/side)';
+// Max Connections remains user-configurable in both Single Run and Stepped Benchmark modes
+const STEPPED_MANAGED_IDS = ['producerThreads', 'consumerThreads'];
+const STEPPED_THREADS_TOOLTIP = 'Managed automatically by Stepped Benchmark (symmetric P/C threads per step from Thread Steps)';
 
 const SHORT_SEND_MODE_LABELS = {
     SYNC_BROKER_ACK: 'Sync ack',
@@ -24,12 +28,37 @@ const SHORT_SEND_MODE_LABELS = {
 };
 
 let pollInterval = null;
+let countdownTicker = null;
 let profilesState = { authProfiles: [], brokerProfiles: [], testSets: [] };
 let hasRunOnce = false;
 let isEngineBusy = false;
 let latestCompletedRunId = null;
 let applyingTestSet = false;
 let callbacks = {};
+
+const liveTimerState = {
+    active: false,
+    lifecycleState: 'IDLE',
+    phase: 'IDLE',
+    purging: false,
+    stopping: false,
+    reconnecting: false,
+    runMode: 'SINGLE_RUN',
+    role: 'BOTH',
+    countBased: false,
+    targetMessageCount: 0,
+    produced: 0,
+    consumed: 0,
+    stepIndex: 0,
+    totalSteps: 0,
+    timeRemaining: 0,
+    totalPlannedSec: 0,
+    elapsedSec: 0,
+    phaseRemainingSec: 0,
+    purgedMessages: 0,
+    purgeElapsedSec: 0,
+    syncedAtMs: 0
+};
 
 export function initBenchmarkView(navCallbacks = {}) {
     callbacks = navCallbacks;
@@ -41,6 +70,8 @@ export function initBenchmarkView(navCallbacks = {}) {
     toggleCondition();
     togglePayload();
     syncAuthSelectForBrokerProfile('');
+    updateMaxConnectionsHint();
+    updateSweepDurationHint();
     fetchStats(true);
 }
 
@@ -129,6 +160,8 @@ export function syncBenchmarkProfiles(settings) {
     } else {
         syncAuthSelectForBrokerProfile('');
     }
+    updateMaxConnectionsHint();
+    updateSweepDurationHint();
 }
 
 function getEnvelopePreviewContext() {
@@ -157,6 +190,7 @@ function bindEvents() {
         detachSavedBrokerIfTargetEdited();
         updateBrokerFields(false);
         refreshUriPreview();
+        updateMaxConnectionsHint();
     });
     on('brokerUrl', 'input', () => {
         detachSavedBrokerIfTargetEdited();
@@ -165,10 +199,12 @@ function bindEvents() {
     on('protocol', 'change', () => {
         detachSavedBrokerIfTargetEdited();
         refreshUriPreview();
+        updateMaxConnectionsHint();
     });
     on('role', 'change', () => {
         toggleRole();
         syncArchitectureFieldsForMode();
+        updateMaxConnectionsHint();
     });
     on('stopCondition', 'change', () => {
         markTestSetCustomIfUserEdited();
@@ -177,6 +213,22 @@ function bindEvents() {
     on('payloadSize', 'change', () => {
         markTestSetCustomIfUserEdited();
         togglePayload();
+    });
+
+    ['maxConnections', 'producerThreads', 'consumerThreads', 'queues'].forEach(id => {
+        on(id, 'input', updateMaxConnectionsHint);
+        on(id, 'change', updateMaxConnectionsHint);
+    });
+
+    ['sweepSteps', 'sweepWarmupSec', 'sweepMeasureSec'].forEach(id => {
+        on(id, 'input', () => {
+            updateMaxConnectionsHint();
+            updateSweepDurationHint();
+        });
+        on(id, 'change', () => {
+            updateMaxConnectionsHint();
+            updateSweepDurationHint();
+        });
     });
 
     ['totalMessages', 'duration', 'sweepSteps', 'sweepWarmupSec',
@@ -271,6 +323,8 @@ function markTestSetCustomIfUserEdited() {
 function applyTestSet(testSetId) {
     if (!testSetId) {
         syncArchitectureFieldsForMode();
+        updateMaxConnectionsHint();
+        updateSweepDurationHint();
         return;
     }
     const ts = (profilesState.testSets || []).find(t => t.id === testSetId);
@@ -301,6 +355,9 @@ function applyTestSet(testSetId) {
         }
         if (ts.totalMessages !== undefined) {
             document.getElementById('totalMessages').value = ts.totalMessages;
+        }
+        if (ts.maxConnections !== undefined && Number(ts.maxConnections) >= 1) {
+            document.getElementById('maxConnections').value = ts.maxConnections;
         }
 
         const sizeStr = String(ts.payloadSize || 4096);
@@ -357,6 +414,7 @@ function captureCurrentWorkloadAsTestSetDraft() {
             ? Number(document.getElementById('sweepMeasureSec')?.value) || DEFAULT_STEPPED_MEASURE_SEC
             : Number(document.getElementById('duration')?.value) || 60,
         totalMessages: Number(document.getElementById('totalMessages')?.value) || 500000,
+        maxConnections: Number(document.getElementById('maxConnections')?.value) || DEFAULT_MAX_CONNECTIONS,
         payloadSize,
         role: document.getElementById('role').value || 'KEEP',
         persistent: document.getElementById('persistent').value === 'true',
@@ -369,6 +427,7 @@ function applyBrokerProfile(profileId) {
     if (!profileId) {
         syncAuthSelectForBrokerProfile('');
         applyProfileUriTuning(null);
+        updateMaxConnectionsHint();
         return;
     }
     const brk = (profilesState.brokerProfiles || []).find(b => b.id === profileId);
@@ -398,6 +457,7 @@ function applyBrokerProfile(profileId) {
 
     syncAuthSelectForBrokerProfile(profileId);
     applyProfileUriTuning(brk.uriTuning);
+    updateMaxConnectionsHint();
 }
 
 function resolveBrokerProfileName(brokerProfileId, brokerType, brokerUrl) {
@@ -481,18 +541,35 @@ function toggleCondition() {
     document.getElementById('divTime').style.display = cond === 'time' ? 'flex' : 'none';
     document.getElementById('divMessages').style.display = cond === 'messages' ? 'flex' : 'none';
 
+    const isStepped = cond === 'sweep';
     const stepsRow = document.getElementById('divSweepSteps');
     const timingRow = document.getElementById('divSweepTiming');
-    if (stepsRow) stepsRow.style.display = cond === 'sweep' ? 'flex' : 'none';
-    if (timingRow) timingRow.style.display = cond === 'sweep' ? 'flex' : 'none';
+    if (stepsRow) stepsRow.style.display = isStepped ? 'flex' : 'none';
+    if (timingRow) timingRow.style.display = isStepped ? 'flex' : 'none';
 
     syncArchitectureFieldsForMode();
+    updateMaxConnectionsHint();
+    updateSweepDurationHint();
 }
 
 function syncArchitectureFieldsForMode() {
     const stopCond = document.getElementById('stopCondition')?.value || 'time';
     const role = (document.getElementById('role')?.value || 'BOTH').toUpperCase();
     const isStepped = stopCond === 'sweep';
+
+    const maxConnInput = document.getElementById('maxConnections');
+    const maxConnLabel = document.getElementById('lblMaxConnections');
+    if (maxConnInput) {
+        maxConnInput.disabled = isEngineBusy;
+        const maxConnRow = maxConnInput.closest('.form-row');
+        if (maxConnRow) {
+            maxConnRow.classList.remove('managed-by-stepped');
+            maxConnRow.removeAttribute('title');
+        }
+    }
+    if (maxConnLabel) {
+        maxConnLabel.textContent = isStepped ? 'Max Conn Cap' : 'Max Connections';
+    }
 
     STEPPED_MANAGED_IDS.forEach(id => {
         const input = document.getElementById(id);
@@ -501,10 +578,10 @@ function syncArchitectureFieldsForMode() {
 
         if (isStepped) {
             input.disabled = true;
-            input.title = STEPPED_TOOLTIP;
+            input.title = STEPPED_THREADS_TOOLTIP;
             if (row) {
                 row.classList.add('managed-by-stepped');
-                row.title = STEPPED_TOOLTIP;
+                row.title = STEPPED_THREADS_TOOLTIP;
             }
             return;
         }
@@ -524,13 +601,112 @@ function syncArchitectureFieldsForMode() {
                 row.title = roleNote;
             }
         } else {
-            input.removeAttribute('title');
             if (row) {
                 row.classList.remove('managed-by-stepped');
                 row.removeAttribute('title');
             }
         }
     });
+}
+
+function parsePreviewSteps(raw) {
+    if (!raw || !String(raw).trim()) {
+        return DEFAULT_STEPPED_STEPS_ARRAY;
+    }
+    const set = new Set();
+    for (const token of String(raw).split(/[,;\s]+/)) {
+        if (!token) continue;
+        const val = Number.parseInt(token, 10);
+        if (Number.isFinite(val) && val >= 1 && val <= 1000) {
+            set.add(val);
+        }
+        if (set.size >= 15) break;
+    }
+    return set.size > 0 ? Array.from(set).sort((a, b) => a - b) : DEFAULT_STEPPED_STEPS_ARRAY;
+}
+
+function updateMaxConnectionsHint() {
+    const hintEl = document.getElementById('maxConnectionsHint');
+    const maxConnInput = document.getElementById('maxConnections');
+    if (!hintEl || !maxConnInput) return;
+
+    const rawCap = Number.parseInt(maxConnInput.value, 10);
+    const maxConns = Number.isFinite(rawCap)
+        ? Math.max(1, Math.min(MAX_CONFIGURED_CONNECTIONS, rawCap))
+        : DEFAULT_MAX_CONNECTIONS;
+
+    const stopCond = document.getElementById('stopCondition')?.value || 'time';
+    const role = (document.getElementById('role')?.value || 'BOTH').toUpperCase();
+    const protocol = (document.getElementById('protocol')?.value || 'CORE').toUpperCase();
+    const twoSided = role === 'BOTH' || role === 'REQUESTER';
+
+    let text = '';
+    let warn = false;
+
+    if (stopCond === 'sweep') {
+        const steps = parsePreviewSteps(document.getElementById('sweepSteps')?.value);
+        const maxStep = steps[steps.length - 1] || 1;
+        const peakPerSide = Math.min(maxConns, maxStep);
+        const peakTotalSockets = twoSided ? peakPerSide * 2 : peakPerSide;
+
+        if (maxStep > maxConns) {
+            const muxRatio = maxStep / maxConns;
+            const muxLabel = Number.isInteger(muxRatio) ? `${muxRatio}:1` : `${muxRatio.toFixed(1)}:1`;
+            text = `1:1 up to ${maxConns}/side (${peakTotalSockets} TCP), then ${muxLabel} session mux at ${maxStep} threads`;
+        } else {
+            text = `Pure 1:1 sockets across all steps (up to ${peakPerSide}/side · ${peakTotalSockets} TCP total)`;
+        }
+
+        if (protocol === 'AMQP' && peakPerSide > 250) {
+            warn = true;
+            text += ` • AMQP >250/side spawns ~${peakTotalSockets * 2} OS threads`;
+        }
+    } else {
+        const queues = Math.max(1, Number.parseInt(document.getElementById('queues')?.value, 10) || 1);
+        const pPerQ = Math.max(1, Number.parseInt(document.getElementById('producerThreads')?.value, 10) || 1);
+        const cPerQ = Math.max(1, Number.parseInt(document.getElementById('consumerThreads')?.value, 10) || 1);
+
+        const pThreads = (role === 'RECEIVER' || role === 'RESPONDER') ? 0 : queues * pPerQ;
+        const cThreads = role === 'SENDER' ? 0 : queues * cPerQ;
+        const pConns = pThreads > 0 ? Math.min(maxConns, pThreads) : 0;
+        const cConns = cThreads > 0 ? Math.min(maxConns, cThreads) : 0;
+        const totalSockets = pConns + cConns;
+
+        if (pThreads > maxConns || cThreads > maxConns) {
+            text = `Active pool: ${totalSockets} TCP sockets (capped at ${maxConns}/side, session mux active)`;
+        } else {
+            text = `Active pool: ${totalSockets} dedicated 1:1 TCP ${totalSockets === 1 ? 'socket' : 'sockets'} (cap ${maxConns}/side)`;
+        }
+
+        if (protocol === 'AMQP' && Math.max(pConns, cConns) > 250) {
+            warn = true;
+            text += ` • AMQP >250/side spawns ~${totalSockets * 2} OS threads`;
+        }
+    }
+
+    hintEl.textContent = text;
+    hintEl.classList.toggle('field-hint-warn', warn);
+}
+
+function updateSweepDurationHint() {
+    const el = document.getElementById('sweepDurationHint');
+    if (!el) return;
+
+    const isStepped = (document.getElementById('stopCondition')?.value || 'time') === 'sweep';
+    if (!isStepped) {
+        el.hidden = true;
+        return;
+    }
+
+    const steps = parsePreviewSteps(document.getElementById('sweepSteps')?.value);
+    const rawWarmup = Number.parseInt(document.getElementById('sweepWarmupSec')?.value, 10);
+    const warmup = Number.isFinite(rawWarmup) ? Math.max(0, Math.min(120, rawWarmup)) : DEFAULT_STEPPED_WARMUP_SEC;
+    const rawMeasure = Number.parseInt(document.getElementById('sweepMeasureSec')?.value, 10);
+    const measure = Number.isFinite(rawMeasure) ? Math.max(5, Math.min(3600, rawMeasure)) : DEFAULT_STEPPED_MEASURE_SEC;
+
+    const totalSec = steps.length * (warmup + measure);
+    el.textContent = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} × (${warmup}s warmup + ${measure}s measure) = ${formatMmSs(totalSec)} (${totalSec}s) + setup`;
+    el.hidden = false;
 }
 
 function togglePayload() {
@@ -542,12 +718,19 @@ function startPolling() {
     if (!pollInterval) {
         pollInterval = setInterval(() => fetchStats(false), 1000);
     }
+    if (!countdownTicker) {
+        countdownTicker = setInterval(renderLiveTimerBadge, 500);
+    }
 }
 
 function stopPolling() {
     if (pollInterval) {
         clearInterval(pollInterval);
         pollInterval = null;
+    }
+    if (countdownTicker) {
+        clearInterval(countdownTicker);
+        countdownTicker = null;
     }
 }
 
@@ -622,6 +805,7 @@ async function startBenchmark() {
     const stopCond = document.getElementById('stopCondition').value;
     const rawWarmup = document.getElementById('sweepWarmupSec')?.value;
     const rawTargetRate = document.getElementById('targetRateMsgPerSec')?.value;
+    const configuredMaxConns = document.getElementById('maxConnections').value || String(DEFAULT_MAX_CONNECTIONS);
 
     const config = {
         brokerProfileId,
@@ -637,7 +821,8 @@ async function startBenchmark() {
         role: document.getElementById('role').value,
         queuePattern: document.getElementById('queuePattern').value.trim(),
         replyQueuePattern: document.getElementById('replyQueuePattern').value.trim(),
-        maxConnections: document.getElementById('maxConnections').value,
+        maxConnections: configuredMaxConns,
+        sweepMaxConnections: configuredMaxConns,
         producerThreads: document.getElementById('producerThreads').value,
         consumerThreads: document.getElementById('consumerThreads').value,
         queues: document.getElementById('queues').value,
@@ -699,6 +884,127 @@ async function stopBenchmark() {
     }
 }
 
+function formatMmSs(totalSeconds) {
+    const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const hours = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const secs = safe % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(secs).padStart(2, '0');
+    return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function syncLiveTimerFromStats(data) {
+    const isActive = Boolean(data.running || data.purging);
+    const isStopping = Boolean(data.stopping);
+
+    liveTimerState.active = isActive || isStopping;
+    liveTimerState.lifecycleState = data.lifecycleState || 'IDLE';
+    liveTimerState.phase = data.phase || 'IDLE';
+    liveTimerState.purging = Boolean(data.purging);
+    liveTimerState.stopping = isStopping;
+    liveTimerState.reconnecting = Boolean(data.reconnecting);
+    liveTimerState.runMode = data.runMode || 'SINGLE_RUN';
+    liveTimerState.role = data.role || 'BOTH';
+    liveTimerState.countBased = Boolean(data.countBased);
+    liveTimerState.targetMessageCount = Number(data.targetMessageCount || 0);
+    liveTimerState.produced = Number(data.produced || 0);
+    liveTimerState.consumed = Number(data.consumed || 0);
+    liveTimerState.stepIndex = Number(data.sweepStepIndex || 0);
+    liveTimerState.totalSteps = Number(data.sweepTotalSteps || 0);
+    liveTimerState.timeRemaining = Number(data.timeRemaining || 0);
+    liveTimerState.totalPlannedSec = Number(data.totalPlannedDurationSec || 0);
+    liveTimerState.elapsedSec = Number(data.elapsedSec || 0);
+    liveTimerState.phaseRemainingSec = Number(data.phaseRemainingSec || 0);
+    liveTimerState.purgedMessages = Number(data.purgedMessages || 0);
+    liveTimerState.purgeElapsedSec = Number(data.purgeElapsedSec || 0);
+    liveTimerState.syncedAtMs = performance.now();
+
+    renderLiveTimerBadge();
+}
+
+function renderLiveTimerBadge() {
+    const timeEl = document.getElementById('timeRemaining');
+    if (!timeEl) return;
+
+    if (!liveTimerState.active) {
+        timeEl.hidden = true;
+        timeEl.textContent = '';
+        timeEl.className = 'countdown-badge';
+        return;
+    }
+
+    timeEl.hidden = false;
+    const s = liveTimerState;
+    const subSec = Math.min(1, Math.max(0, Math.floor((performance.now() - s.syncedAtMs) / 1000)));
+    const isStepped = s.runMode === 'THREAD_SWEEP' && s.totalSteps > 0;
+    const stepPrefix = isStepped ? `Step ${Math.max(1, s.stepIndex)}/${s.totalSteps} · ` : '';
+
+    if (s.stopping || s.phase === 'STOPPING') {
+        timeEl.className = 'countdown-badge warn';
+        timeEl.textContent = 'Closing connections & saving report…';
+        return;
+    }
+
+    if (s.purging || s.phase === 'PURGING') {
+        const purgeSec = s.purgeElapsedSec + subSec;
+        const drained = s.purgedMessages.toLocaleString();
+        const queuedSuffix = (!s.countBased && s.totalPlannedSec > 0)
+            ? ` • ${formatMmSs(s.totalPlannedSec)} benchmark queued`
+            : '';
+        timeEl.className = 'countdown-badge info';
+        timeEl.textContent = `Purging queues… ${drained} drained (${formatMmSs(purgeSec)})${queuedSuffix}`;
+        return;
+    }
+
+    if (s.phase === 'CONNECTING' || s.phase === 'INIT' || s.lifecycleState === 'STARTING') {
+        const plannedSuffix = (!s.countBased && s.totalPlannedSec > 0)
+            ? ` (${formatMmSs(s.totalPlannedSec)} planned)`
+            : '';
+        timeEl.className = 'countdown-badge info';
+        timeEl.textContent = `Connecting to broker…${plannedSuffix}`;
+        return;
+    }
+
+    // During connection & thread scaling between steps, SweepOrchestrator's clock pauses -> never drift
+    if (s.phase === 'SCALING') {
+        const leftSuffix = (!s.countBased && s.totalPlannedSec > 0)
+            ? ` • ${formatMmSs(s.timeRemaining)} left`
+            : '';
+        timeEl.className = 'countdown-badge info';
+        timeEl.textContent = `${stepPrefix}Scaling connections…${leftSuffix}`;
+        return;
+    }
+
+    if (s.countBased) {
+        const done = (s.role === 'RECEIVER' || s.role === 'RESPONDER') ? s.consumed : s.produced;
+        const pct = s.targetMessageCount > 0
+            ? Math.min(100, (done / s.targetMessageCount) * 100).toFixed(1)
+            : '0.0';
+        timeEl.className = 'countdown-badge active';
+        timeEl.textContent = `${done.toLocaleString()} / ${s.targetMessageCount.toLocaleString()} msgs (${pct}%) • ${formatMmSs(s.elapsedSec + subSec)} elapsed`;
+        return;
+    }
+
+    const displayTotalRem = Math.max(0, s.timeRemaining - subSec);
+    const displayPhaseRem = Math.max(0, s.phaseRemainingSec - subSec);
+
+    if (s.phase === 'WARMUP') {
+        timeEl.className = 'countdown-badge info';
+        timeEl.textContent = `${stepPrefix}Warmup ${displayPhaseRem}s • ${formatMmSs(displayTotalRem)} total left`;
+        return;
+    }
+
+    timeEl.className = 'countdown-badge active';
+    if (displayTotalRem <= 0) {
+        timeEl.textContent = `${stepPrefix}Finalizing step… (00:00)`;
+    } else if (isStepped) {
+        timeEl.textContent = `${stepPrefix}Measure ${displayPhaseRem}s • ${formatMmSs(displayTotalRem)} total left`;
+    } else {
+        timeEl.textContent = `Measuring • ${formatMmSs(displayTotalRem)} remaining`;
+    }
+}
+
 function formatLiveLatency(micros, wallClockMs, hasSamples) {
     if (micros === null || micros === undefined || Number.isNaN(Number(micros))) {
         return '—';
@@ -752,8 +1058,19 @@ async function fetchStats(isInitialCheck) {
             statusEl.style.color = '#f59e0b';
             hasRunOnce = true;
         } else if (data.running) {
-            statusEl.textContent = data.phase === 'WARMUP' ? 'WARMUP' : 'RUNNING';
-            statusEl.style.color = data.phase === 'WARMUP' ? '#38bdf8' : '#22c55e';
+            if (data.phase === 'CONNECTING') {
+                statusEl.textContent = 'CONNECTING';
+                statusEl.style.color = '#38bdf8';
+            } else if (data.phase === 'SCALING') {
+                statusEl.textContent = 'SCALING';
+                statusEl.style.color = '#38bdf8';
+            } else if (data.phase === 'WARMUP') {
+                statusEl.textContent = 'WARMUP';
+                statusEl.style.color = '#38bdf8';
+            } else {
+                statusEl.textContent = 'RUNNING';
+                statusEl.style.color = '#22c55e';
+            }
             hasRunOnce = true;
         } else {
             statusEl.textContent = (hasRunOnce || data.produced > 0 || data.consumed > 0) ? 'STOPPED' : 'IDLE';
@@ -764,7 +1081,10 @@ async function fetchStats(isInitialCheck) {
             const pacingSuffix = data.pacingMode === 'OPEN_LOOP' && data.targetRateMsgPerSec > 0
                 ? ` • Open-Loop (${Number(data.targetRateMsgPerSec).toLocaleString()} msg/s)`
                 : '';
-            if (isActive && data.runMode === 'THREAD_SWEEP' && data.sweepTotalSteps > 0) {
+            if (data.purging) {
+                const drained = Number(data.purgedMessages || 0).toLocaleString();
+                subStatusEl.textContent = `Draining target queues (${drained} removed)`;
+            } else if (isActive && data.runMode === 'THREAD_SWEEP' && data.sweepTotalSteps > 0) {
                 subStatusEl.textContent = `Step ${data.sweepStepIndex || 1}/${data.sweepTotalSteps} • ${data.phase || 'INIT'}${pacingSuffix}`;
             } else if (isActive) {
                 subStatusEl.textContent = `Single Run • ${data.phase || 'MEASURING'}${pacingSuffix}`;
@@ -802,6 +1122,7 @@ async function fetchStats(isInitialCheck) {
         const cThr = Number(data.activeConsumerThreads || 0);
         const fallbackThr = Number(data.activeThreads || 0);
         const activeConns = Number(data.activeConnections || 0);
+        const connCeiling = Number(data.configuredMaxConnections || 0);
         const activeQueues = Number(data.activeQueues || 0);
 
         if (concEl) {
@@ -822,7 +1143,8 @@ async function fetchStats(isInitialCheck) {
             if (activeConns > 0 && activeQueues > 0) {
                 const connWord = activeConns === 1 ? 'conn' : 'conns';
                 const queueWord = activeQueues === 1 ? 'queue' : 'queues';
-                poolEl.textContent = `${activeConns} max ${connWord} • ${activeQueues} ${queueWord}`;
+                const capTag = connCeiling > 0 ? ` (cap ${connCeiling})` : '';
+                poolEl.textContent = `${activeConns} ${connWord}/side${capTag} • ${activeQueues} ${queueWord}`;
             } else {
                 poolEl.textContent = `${activeConns} max connections`;
             }
@@ -842,10 +1164,7 @@ async function fetchStats(isInitialCheck) {
             cpuHintEl.style.color = cpuVal >= 80.0 ? '#f97316' : '';
         }
 
-        const timeEl = document.getElementById('timeRemaining');
-        timeEl.textContent = (data.timeRemaining !== undefined && data.timeRemaining > 0)
-            ? `${data.timeRemaining}s remaining`
-            : '';
+        syncLiveTimerFromStats(data);
 
         const reportBtn = document.getElementById('btnViewLatestReport');
         if (reportBtn) {
