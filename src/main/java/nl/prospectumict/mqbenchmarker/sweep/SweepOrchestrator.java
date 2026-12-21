@@ -134,11 +134,13 @@ public final class SweepOrchestrator {
             // Discard traffic and latency accumulated while connections/threads were scaling
             telemetry.beginStepWarmup();
 
-            // 1. Warmup / stabilization phase
+            // 1. Warmup / stabilization phase (monotonic grid prevents cumulative tick sleep drift)
             if (plan.warmupSecPerStep() > 0 && !stopRequested.get()) {
                 controller.onPhaseEntered(stepNumber, totalSteps, "WARMUP", plan.warmupSecPerStep(), elapsedSec);
+                long warmupAnchorNanos = System.nanoTime();
                 for (int w = 0; w < plan.warmupSecPerStep() && !stopRequested.get(); w++) {
-                    if (!awaitNextSecondOrStop(controller, false)) {
+                    long tickDeadlineNanos = warmupAnchorNanos + (w + 1L) * TimeUnit.SECONDS.toNanos(1);
+                    if (!awaitDeadlineOrStop(tickDeadlineNanos, controller, false)) {
                         break;
                     }
                     elapsedSec++;
@@ -154,14 +156,18 @@ public final class SweepOrchestrator {
                 break;
             }
 
-            // 2. Measurement phase
+            // 2. Measurement phase (reset accumulators before opening any count-based producer gate)
             telemetry.beginStepMeasurement();
             int plannedMeasureSec = plan.countBased() ? 0 : plan.measureSecPerStep();
             controller.onPhaseEntered(stepNumber, totalSteps, "MEASURING", plannedMeasureSec, elapsedSec);
 
+            long measureAnchorNanos = System.nanoTime();
             if (plan.countBased()) {
+                long countTickSeq = 0L;
                 do {
-                    boolean fullSecond = awaitNextSecondOrStop(controller, true);
+                    countTickSeq++;
+                    long tickDeadlineNanos = measureAnchorNanos + countTickSeq * TimeUnit.SECONDS.toNanos(1);
+                    boolean fullSecond = awaitDeadlineOrStop(tickDeadlineNanos, controller, true);
                     if (!stopRequested.get() && (fullSecond || controller.isCountTargetReached())) {
                         elapsedSec++;
                         TelemetryTick tick = telemetry.harvestTick(
@@ -178,7 +184,8 @@ public final class SweepOrchestrator {
                 } while (!stopRequested.get() && !controller.isCountTargetReached());
             } else {
                 for (int m = 0; m < plan.measureSecPerStep() && !stopRequested.get(); m++) {
-                    if (!awaitNextSecondOrStop(controller, false)) {
+                    long tickDeadlineNanos = measureAnchorNanos + (m + 1L) * TimeUnit.SECONDS.toNanos(1);
+                    if (!awaitDeadlineOrStop(tickDeadlineNanos, controller, false)) {
                         break;
                     }
                     elapsedSec++;
@@ -231,8 +238,10 @@ public final class SweepOrchestrator {
         );
     }
 
-    private boolean awaitNextSecondOrStop(WorkloadStepController controller, boolean checkCountTarget) {
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+    private boolean awaitDeadlineOrStop(
+            long deadlineNanos,
+            WorkloadStepController controller,
+            boolean checkCountTarget) {
         while (!stopRequested.get() && !(checkCountTarget && controller.isCountTargetReached())) {
             long remainingNanos = deadlineNanos - System.nanoTime();
             if (remainingNanos <= 0L) {

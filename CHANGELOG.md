@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.3] - 2026-12-21
+
+### Added
+- **Self-Contained `ROUNDTRIP` Role & Closed-Loop `REQUESTER` Rendezvous:**
+  - Added a self-contained `ROUNDTRIP` engine workload role (`role=ROUNDTRIP`) that runs closed-loop requesters alongside an embedded session-cached responder pool across separate request and reply queue patterns within a single container, reporting completed round-trips/sec and microsecond `REQUEST_REPLY_RTT_US` latency.
+  - Added `activeProducerConnections`, `activeConsumerConnections`, `activeResponderConnections`, and `activeTotalConnections` telemetry fields to `/api/benchmark/stats`, plus optional `payloadFormat` (`BYTES` / `TEXT`), `replyPayloadSize`, `requestTimeoutMs`, and `totalConsumerThreads` configuration parameters.
+  - Added `MeasurementAccuracyIntegrationTest` verifying wire-level `BytesMessage` byte parity, closed-loop `ROUNDTRIP` in-flight bounds, transactional `RESPONDER` delivery semantics, and broker-side consumer TCP connection caps across sharded queues.
+
+### Changed
+- **Exact Binary `BytesMessage` Default Payload Parity (CORE vs. AMQP 1.0):**
+  - Default raw payloads (when no XSD envelope is active) now send pre-filled binary `BytesMessage` payloads of exact `payloadSize` bytes instead of `TextMessage` strings. Because Artemis CORE serializes `TextMessage` bodies internally as UTF-16 (`2 bytes/char`) while AMQP 1.0 encodes UTF-8 (`1 byte/char`), `BytesMessage` ensures identical wire and journal byte volumes across protocols (`payloadFormat=TEXT` remains available as an explicit opt-in with an `[INFO]` notice on CORE).
+- **Synchronous Per-Worker `REQUESTER` Pacing:**
+  - Re-engineered `REQUESTER` from unbounded fire-and-forget dispatch to a synchronous per-worker reply rendezvous (`PendingRequest` with configurable `requestTimeoutMs`, default `5000 ms`), keeping in-flight requests strictly bounded to active requester workers and eliminating cross-step correlation backlog bleed.
+- **Spring Boot `4.2.1` Patch Baseline:**
+  - Upgraded `spring-boot-starter-parent` from `4.2.0` to `4.2.1` (Spring Security `7.2.1`, Embedded Tomcat `11.0.30`, Jackson `3.1.9`, Apache Artemis `2.57.0`).
+
+### Fixed
+- **Strict Consumer `Max Conn Cap` Multiplexing Across Sharded Queues:**
+  - Added `SharedConsumerConnectionSlot` and `StripedConsumerConnectionFactory` so multi-queue consumer and embedded responder pools strictly honor `maxConnections` via session multiplexing when `queues > maxConnections`, matching producer-side connection caps without holding monitor locks during blocking TCP handshakes.
+- **Honest `RESPONDER` Persistence, Sizing & Single-Commit Transaction Timing:**
+  - `CachedReplySender` now honors configured `persistent` (`DeliveryMode`) and `replyPayloadSize` (`BytesMessage`) settings instead of sending hardcoded 8-byte `NON_PERSISTENT` `"REPLY_OK"` text messages, records outbound reply throughput in `RunTelemetryCollector`, and avoids duplicate post-listener `session.commit()` round-trips under `txEnabled=true` (`BenchmarkListenerContainer`).
+- **Drift-Free Monotonic Open-Loop Pacing, Phase Tick Grid & Count-Based Drain:**
+  - Anchored Open-Loop producer pacing slots and `SweepOrchestrator` 1-second warmup/measurement ticks to monotonic phase start timestamps to eliminate cumulative sub-interval jitter drift while preserving HdrHistogram Coordinated Omission slot skipping after stalls.
+  - Gated count-based (`messages`) producers until `MEASURING` begins, waited for full consumer/reply drain completion across `BOTH`, `REQUESTER`, and `ROUNDTRIP` (with a 5-second idle timeout safeguard), reported `0.0 msg/s` when reply-driven runs receive zero replies, and preserved measured optimal-step rates on the post-run dashboard summary.
+
 ## [0.7.2] - 2026-12-15
 
 ### Added
