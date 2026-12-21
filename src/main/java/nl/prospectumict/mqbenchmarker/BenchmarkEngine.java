@@ -1449,6 +1449,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             } else {
                 ctx.activeConsumerThreads = 0;
             }
+            ctx.activeConsumerConnections = activeConsumerConns;
 
             // 2. Scale embedded responder pool when running self-contained ROUNDTRIP
             int activeResponderConns = 0;
@@ -1468,8 +1469,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             } else {
                 ctx.activeResponderThreads = 0;
             }
+            ctx.activeResponderConnections = activeResponderConns;
 
-            // 3. Scale producers / closed-loop requesters
+            // 3. Scale producers / closed-loop requesters; publish connection counts before starting worker threads
             int activeProducerConns = 0;
             if (hasProducers && ctx.isActive()) {
                 int desiredProducerConns = Math.max(
@@ -1478,14 +1480,22 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     trimProducerWorkers(ctx, stepThreads);
                 }
                 activeProducerConns = scaleProducerConnectionSlots(ctx, desiredProducerConns);
+                ctx.activeProducerConnections = activeProducerConns;
+                ctx.activeTotalConnections = activeProducerConns + activeConsumerConns + activeResponderConns;
+                ctx.activeConnections = hasProducers && hasConsumers
+                        ? Math.max(activeProducerConns, Math.max(activeConsumerConns, activeResponderConns))
+                        : (hasProducers ? activeProducerConns : activeConsumerConns);
+                ctx.activeThreads = stepThreads;
+
                 scaleProducerWorkers(
                         ctx, stepThreads, queues,
                         queuePattern, replyQueuePattern, usesReplyQueues,
                         payloadSize, txEnabled, persistent, compiledEnvelope, compiledHeaders,
                         maxProducerRecoveryAttempts);
-                ctx.activeProducerThreads = stepThreads;
+                ctx.activeProducerThreads = ctx.producerWorkers.size();
             } else if (!hasProducers) {
                 ctx.activeProducerThreads = 0;
+                ctx.activeProducerConnections = 0;
             }
 
             ctx.activeThreads = stepThreads;

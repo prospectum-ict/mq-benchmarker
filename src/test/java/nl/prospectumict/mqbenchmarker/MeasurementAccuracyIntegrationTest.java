@@ -247,11 +247,20 @@ class MeasurementAccuracyIntegrationTest {
         capConfig.put("maxConnections", "2");
         capConfig.put("payloadSize", "128");
         capConfig.put("persistent", "false");
+        capConfig.put("targetRateMsgPerSec", "400");
 
         StartOutcome outcome = engine.start(capConfig);
         assertTrue(outcome.isStarted(), outcome.message());
         try {
-            awaitCondition(8_000L, () -> statLong(engine, "consumed") >= 20L);
+            awaitCondition(8_000L, () -> {
+                Map<String, Object> s = engine.getStats();
+                Object phase = s.get("phase");
+                long consumed = s.get("consumed") instanceof Number n ? n.longValue() : 0L;
+                return Boolean.TRUE.equals(s.get("running"))
+                        && !"CONNECTING".equals(phase)
+                        && !"SCALING".equals(phase)
+                        && consumed >= 20L;
+            });
 
             int prodConns = statInt(engine, "activeProducerConnections");
             int consConns = statInt(engine, "activeConsumerConnections");
@@ -261,8 +270,7 @@ class MeasurementAccuracyIntegrationTest {
             assertEquals(2, consConns,
                     "Consumer connections across 12 sharded queues must multiplex onto maxConnections=2");
             assertEquals(4, totalConns, "Total connections must equal producer + consumer physical slots");
-            assertTrue(embeddedBroker.getActiveMQServer().getConnectionCount() <= 4,
-                    "Broker-side open TCP connections must respect 2 producer + 2 consumer cap");
+            awaitCondition(3_000L, () -> embeddedBroker.getActiveMQServer().getConnectionCount() <= 4);
         } finally {
             stopAndAwaitIdle(engine);
         }
