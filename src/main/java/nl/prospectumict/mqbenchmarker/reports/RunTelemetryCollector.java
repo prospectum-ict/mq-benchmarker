@@ -22,9 +22,13 @@ import org.HdrHistogram.Histogram;
 import org.HdrHistogram.Recorder;
 
 import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.LongAdder;
 
 public final class RunTelemetryCollector {
+
+    public record StepRateSnapshot(int stepIndex, int threads, double sentPerSec, double recvPerSec) {}
 
     private static final long MAX_COORDINATED_OMISSION_BACKFILL_SAMPLES = 10_000L;
     private static final long MAX_RECORDABLE_LATENCY_MICROS = Long.MAX_VALUE / 2L;
@@ -35,6 +39,7 @@ public final class RunTelemetryCollector {
     private final Recorder latencyRecorder = new Recorder(3);
     private Histogram intervalHistogram = null;
     private final Histogram stepHistogram = new Histogram(3);
+    private final List<StepRateSnapshot> stepRateSnapshots = new ArrayList<>();
 
     private volatile long expectedIntervalMicros = 0L;
 
@@ -192,7 +197,7 @@ public final class RunTelemetryCollector {
         long errors = tickErrors.sumThenReset();
         long reconnects = tickReconnects.sumThenReset();
 
-        long rawPrimaryBytes = isConsumerPrimaryRole() ? rawRecvBytes : rawSentBytes;
+        long rawPrimaryBytes = resolvePrimaryBytes(rawSentBytes, rawRecvBytes, rawRecv);
         long sentPerSec = Math.round(rawSent / rateWindowSec);
         long recvPerSec = Math.round(rawRecv / rateWindowSec);
         long bytesPerSec = Math.round(rawPrimaryBytes / rateWindowSec);
@@ -244,6 +249,8 @@ public final class RunTelemetryCollector {
         double avgCpu = stepTickCount > 0 ? round1(stepCpuSum / stepTickCount) : 0.0;
         boolean hasSamples = stepHistogram.getTotalCount() > 0;
 
+        stepRateSnapshots.add(new StepRateSnapshot(stepIndex, threads, avgSent, avgRecv));
+
         return new SweepStepSummary(
                 stepIndex,
                 threads,
@@ -265,6 +272,14 @@ public final class RunTelemetryCollector {
         );
     }
 
+    public synchronized List<StepRateSnapshot> getStepRateSnapshots() {
+        return List.copyOf(stepRateSnapshots);
+    }
+
+    public synchronized long getStepPrimaryBytesTotal() {
+        return stepPrimaryBytesTotal;
+    }
+
     public synchronized boolean hasMeasuredTraffic() {
         return stepTickCount > 0 && (stepSentTotal > 0L || stepRecvTotal > 0L);
     }
@@ -273,11 +288,22 @@ public final class RunTelemetryCollector {
         return "RECEIVER".equals(role) || "RESPONDER".equals(role);
     }
 
-    private double resolvePrimaryRate(double avgSent, double avgRecv) {
+    private boolean isReplyDrivenRole() {
+        return "REQUESTER".equals(role) || "ROUNDTRIP".equals(role);
+    }
+
+    private long resolvePrimaryBytes(long rawSentBytes, long rawRecvBytes, long rawRecv) {
         if (isConsumerPrimaryRole()) {
-            return avgRecv;
+            return rawRecvBytes;
         }
-        if ("REQUESTER".equals(role) && avgRecv > 0.0) {
+        if (isReplyDrivenRole()) {
+            return rawRecv > 0L ? rawSentBytes : 0L;
+        }
+        return rawSentBytes;
+    }
+
+    private double resolvePrimaryRate(double avgSent, double avgRecv) {
+        if (isConsumerPrimaryRole() || isReplyDrivenRole()) {
             return avgRecv;
         }
         return avgSent;

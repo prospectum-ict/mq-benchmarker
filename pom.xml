@@ -7,13 +7,13 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.2.0</version>
+        <version>4.2.1</version>
         <relativePath/>
     </parent>
 
     <groupId>nl.prospectumict</groupId>
     <artifactId>mq-benchmarker</artifactId>
-    <version>0.7.2</version>
+    <version>0.7.3</version>
     <name>MQ Benchmarker</name>
     <description>Multi-protocol MQ capacity and HA/failover benchmarker with Stepped Benchmarks, run comparison, XSD XML envelopes, dynamic JMS headers, and a hardened rootless Distroless Web UI.</description>
     <url>https://mqbenchmarker.com</url>

@@ -21,6 +21,7 @@ import jakarta.jms.Connection;
 import jakarta.jms.ConnectionFactory;
 import jakarta.jms.DeliveryMode;
 import jakarta.jms.Destination;
+import jakarta.jms.JMSContext;
 import jakarta.jms.JMSException;
 import jakarta.jms.JMSSecurityException;
 import jakarta.jms.Message;
@@ -40,10 +41,12 @@ import nl.prospectumict.mqbenchmarker.headers.CompiledCustomHeaders;
 import nl.prospectumict.mqbenchmarker.headers.CustomHeadersConfig;
 import nl.prospectumict.mqbenchmarker.reports.RunReport;
 import nl.prospectumict.mqbenchmarker.reports.RunReport.BrokerMetadata;
+import nl.prospectumict.mqbenchmarker.reports.RunReport.SweepStepSummary;
 import nl.prospectumict.mqbenchmarker.reports.RunReport.TelemetryTick;
 import nl.prospectumict.mqbenchmarker.reports.RunReport.WorkloadMetadata;
 import nl.prospectumict.mqbenchmarker.reports.RunReportRepository;
 import nl.prospectumict.mqbenchmarker.reports.RunTelemetryCollector;
+import nl.prospectumict.mqbenchmarker.reports.RunTelemetryCollector.StepRateSnapshot;
 import nl.prospectumict.mqbenchmarker.security.BrokerHostGuard;
 import nl.prospectumict.mqbenchmarker.sweep.SweepOrchestrator;
 import nl.prospectumict.mqbenchmarker.sweep.SweepOrchestrator.WorkloadStepController;
@@ -62,9 +65,12 @@ import org.springframework.jms.listener.SessionAwareMessageListener;
 import org.springframework.stereotype.Service;
 import org.springframework.util.backoff.FixedBackOff;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -77,6 +83,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -95,11 +102,16 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
 
     private static final Logger logger = LoggerFactory.getLogger(BenchmarkEngine.class);
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final Set<String> SUPPORTED_ROLES =
+            Set.of("BOTH", "SENDER", "RECEIVER", "REQUESTER", "RESPONDER", "ROUNDTRIP");
+
     private static final int MAX_LOG_LINES = 15;
-    private static final int MAX_TRACKED_INFLIGHT_REQUESTS = 200_000;
+    private static final int MAX_WORKER_THREADS = 1_000;
     private static final int IO_VIRTUAL_THREAD_CONCURRENCY = 64;
     private static final int PURGE_VIRTUAL_THREAD_CONCURRENCY = 16;
+    private static final int DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
     private static final long RECONNECT_LOG_THROTTLE_MS = 5_000L;
+    private static final long COUNT_DRAIN_IDLE_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5);
     private static final long SPIN_THRESHOLD_NANOS = 50_000L;
     private static final long MAX_PARK_SLICE_NANOS = 25_000_000L;
 
@@ -141,27 +153,102 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
     private record ProducerWorkerHandle(Thread thread, AtomicBoolean active) {}
 
     /**
-     * Caches a single anonymous {@link MessageProducer} and reusable reply message per
-     * listener {@link Session} so RESPONDER workloads avoid per-message AMQP link attach/detach.
+     * Synchronous per-worker reply rendezvous for closed-loop {@code REQUESTER} and {@code ROUNDTRIP}
+     * runs. Keeps in-flight requests strictly bounded to active requester workers (1 per worker)
+     * without selector scans or cross-step correlation backlog bleed.
+     */
+    private static final class PendingRequest {
+        final Thread waiterThread;
+        final long sendStartNano;
+        private final AtomicBoolean completed = new AtomicBoolean(false);
+
+        PendingRequest(Thread waiterThread, long sendStartNano) {
+            this.waiterThread = waiterThread;
+            this.sendStartNano = sendStartNano;
+        }
+
+        boolean complete() {
+            if (completed.compareAndSet(false, true)) {
+                LockSupport.unpark(waiterThread);
+                return true;
+            }
+            return false;
+        }
+
+        boolean isCompleted() {
+            return completed.get();
+        }
+    }
+
+    /**
+     * Listener container that skips Spring's post-callback {@code session.commit()} when the
+     * benchmark listener has already committed inside the timed measurement window, avoiding
+     * duplicate {@code SESS_COMMIT} broker round-trips under {@code txEnabled=true}.
+     */
+    private static final class BenchmarkListenerContainer extends DefaultMessageListenerContainer {
+        private final ThreadLocal<Boolean> listenerCommittedTx = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+        void markTransactionCommittedByListener() {
+            listenerCommittedTx.set(Boolean.TRUE);
+        }
+
+        @Override
+        protected void doExecuteListener(Session session, Message message) throws JMSException {
+            listenerCommittedTx.set(Boolean.FALSE);
+            try {
+                super.doExecuteListener(session, message);
+            } finally {
+                listenerCommittedTx.remove();
+            }
+        }
+
+        @Override
+        protected void commitIfNecessary(Session session, Message message) throws JMSException {
+            if (Boolean.TRUE.equals(listenerCommittedTx.get())) {
+                listenerCommittedTx.set(Boolean.FALSE);
+                return;
+            }
+            super.commitIfNecessary(session, message);
+        }
+    }
+
+    /**
+     * Caches a single anonymous {@link MessageProducer} and reusable binary {@link BytesMessage}
+     * per listener {@link Session} matching the configured {@link DeliveryMode} and reply size,
+     * avoiding per-message AMQP link attach/detach and UTF-16 {@code TextMessage} size distortion.
      */
     private static final class CachedReplySender {
         private Session boundSession;
         private MessageProducer producer;
-        private TextMessage reusableReply;
+        private BytesMessage reusableReply;
+        private int configuredDeliveryMode = -1;
+        private int configuredPayloadLength = -1;
 
-        MessageProducer ensureProducer(Session session) throws JMSException {
-            if (boundSession != session || producer == null || reusableReply == null) {
+        MessageProducer ensureProducer(Session session, int deliveryMode, byte[] payloadBytes) throws JMSException {
+            int targetLen = payloadBytes != null ? payloadBytes.length : 0;
+            if (boundSession != session
+                    || producer == null
+                    || reusableReply == null
+                    || configuredDeliveryMode != deliveryMode
+                    || configuredPayloadLength != targetLen) {
                 closeQuietly();
                 MessageProducer created = session.createProducer(null);
-                created.setDeliveryMode(DeliveryMode.NON_PERSISTENT);
+                created.setDeliveryMode(deliveryMode);
+                BytesMessage msg = session.createBytesMessage();
+                if (payloadBytes != null && payloadBytes.length > 0) {
+                    msg.writeBytes(payloadBytes);
+                }
+                msg.reset();
                 boundSession = session;
                 producer = created;
-                reusableReply = session.createTextMessage("REPLY_OK");
+                reusableReply = msg;
+                configuredDeliveryMode = deliveryMode;
+                configuredPayloadLength = targetLen;
             }
             return producer;
         }
 
-        TextMessage replyMessage() {
+        BytesMessage replyMessage() {
             return Objects.requireNonNull(reusableReply);
         }
 
@@ -170,6 +257,8 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             producer = null;
             boundSession = null;
             reusableReply = null;
+            configuredDeliveryMode = -1;
+            configuredPayloadLength = -1;
             if (active != null) {
                 try {
                     active.close();
@@ -275,6 +364,204 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
     }
 
     /**
+     * Multiplexes multiple {@link BenchmarkListenerContainer} instances (e.g. 200 sharded queues)
+     * across a bounded pool of physical consumer TCP connections ({@code Max Conn Cap}) without
+     * holding a {@code synchronized} monitor across blocking handshakes. Individual container
+     * {@code stop()}/{@code close()} calls on the shared proxy do not disrupt sibling queues.
+     */
+    private static final class SharedConsumerConnectionSlot {
+        private final ConnectionFactory factory;
+        private final BooleanSupplier cancelled;
+        private final Object stateLock = new Object();
+        private final ReentrantLock connectLock = new ReentrantLock();
+        private Connection physicalConnection;
+        private Connection sharedProxy;
+        private boolean closed;
+
+        SharedConsumerConnectionSlot(ConnectionFactory factory, BooleanSupplier cancelled) {
+            this.factory = factory;
+            this.cancelled = cancelled;
+        }
+
+        Connection acquireProxy() throws JMSException {
+            synchronized (stateLock) {
+                if (closed || cancelled.getAsBoolean()) {
+                    throw new JMSException("Consumer connection slot has been closed");
+                }
+                if (sharedProxy != null) {
+                    return sharedProxy;
+                }
+            }
+
+            try {
+                connectLock.lockInterruptibly();
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new JMSException("Interrupted while acquiring consumer broker connection");
+            }
+
+            try {
+                synchronized (stateLock) {
+                    if (closed || cancelled.getAsBoolean()) {
+                        throw new JMSException("Consumer connection slot has been closed");
+                    }
+                    if (sharedProxy != null) {
+                        return sharedProxy;
+                    }
+                }
+
+                Connection created = factory.createConnection();
+                try {
+                    created.setExceptionListener(ex -> invalidate(created));
+                } catch (Exception ignored) {
+                    // Providers with managed HA failover may disallow or ignore custom ExceptionListeners
+                }
+                try {
+                    created.start();
+                } catch (JMSException startEx) {
+                    closeConnectionQuietly(created);
+                    throw startEx;
+                }
+
+                Connection proxy = createNonClosingProxy(created);
+                boolean discard = false;
+                synchronized (stateLock) {
+                    if (closed || cancelled.getAsBoolean()) {
+                        discard = true;
+                    } else {
+                        physicalConnection = created;
+                        sharedProxy = proxy;
+                    }
+                }
+                if (discard) {
+                    closeConnectionQuietly(created);
+                    throw new JMSException("Consumer connection slot has been closed");
+                }
+                return proxy;
+            } finally {
+                connectLock.unlock();
+            }
+        }
+
+        private Connection createNonClosingProxy(Connection raw) {
+            return (Connection) Proxy.newProxyInstance(
+                    Connection.class.getClassLoader(),
+                    new Class<?>[]{Connection.class},
+                    (proxyObj, method, args) -> {
+                        String name = method.getName();
+                        return switch (name) {
+                            case "close", "stop", "start", "setExceptionListener", "setClientID" -> null;
+                            case "equals" -> proxyObj == (args != null && args.length > 0 ? args[0] : null);
+                            case "hashCode" -> System.identityHashCode(proxyObj);
+                            case "toString" -> "SharedConsumerConnectionProxy[" + raw + "]";
+                            default -> {
+                                try {
+                                    yield method.invoke(raw, args);
+                                } catch (InvocationTargetException ite) {
+                                    Throwable cause = ite.getTargetException();
+                                    if (cause instanceof jakarta.jms.IllegalStateException) {
+                                        invalidate(raw);
+                                    }
+                                    throw cause;
+                                }
+                            }
+                        };
+                    }
+            );
+        }
+
+        void invalidate(Connection failedPhysical) {
+            Connection stale = null;
+            synchronized (stateLock) {
+                if (physicalConnection != null && physicalConnection == failedPhysical) {
+                    stale = physicalConnection;
+                    physicalConnection = null;
+                    sharedProxy = null;
+                }
+            }
+            closeConnectionQuietly(stale);
+        }
+
+        void close() {
+            Connection active;
+            synchronized (stateLock) {
+                closed = true;
+                active = physicalConnection;
+                physicalConnection = null;
+                sharedProxy = null;
+            }
+            closeConnectionQuietly(active);
+        }
+
+        private static void closeConnectionQuietly(Connection conn) {
+            if (conn != null) {
+                try {
+                    conn.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Routes a {@link BenchmarkListenerContainer} by index onto the active
+     * {@link SharedConsumerConnectionSlot} pool so dynamic slot down-scaling rebinds cleanly.
+     */
+    private static final class StripedConsumerConnectionFactory implements ConnectionFactory {
+        private final CopyOnWriteArrayList<SharedConsumerConnectionSlot> slots;
+        private final BooleanSupplier cancelled;
+        private final int containerIndex;
+
+        StripedConsumerConnectionFactory(
+                CopyOnWriteArrayList<SharedConsumerConnectionSlot> slots,
+                BooleanSupplier cancelled,
+                int containerIndex
+        ) {
+            this.slots = slots;
+            this.cancelled = cancelled;
+            this.containerIndex = containerIndex;
+        }
+
+        @Override
+        public Connection createConnection() throws JMSException {
+            if (cancelled.getAsBoolean()) {
+                throw new JMSException("Benchmark run is shutting down");
+            }
+            int size = slots.size();
+            if (size == 0) {
+                throw new JMSException("No consumer connection slots available");
+            }
+            SharedConsumerConnectionSlot slot = slots.get(Math.floorMod(containerIndex, size));
+            return slot.acquireProxy();
+        }
+
+        @Override
+        public Connection createConnection(String userName, String password) throws JMSException {
+            return createConnection();
+        }
+
+        @Override
+        public JMSContext createContext() {
+            throw new UnsupportedOperationException("JMSContext not used by listener container");
+        }
+
+        @Override
+        public JMSContext createContext(String userName, String password) {
+            throw new UnsupportedOperationException("JMSContext not used by listener container");
+        }
+
+        @Override
+        public JMSContext createContext(String userName, String password, int sessionMode) {
+            throw new UnsupportedOperationException("JMSContext not used by listener container");
+        }
+
+        @Override
+        public JMSContext createContext(int sessionMode) {
+            throw new UnsupportedOperationException("JMSContext not used by listener container");
+        }
+    }
+
+    /**
      * Scopes all mutable JMS resources, workers, counters, and telemetry strictly to a single run,
      * eliminating cross-run cleanup interference and coarse engine monitor locks.
      */
@@ -286,8 +573,14 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         final int queues;
         final int maxConnectionsCeiling;
         final int payloadSize;
+        final byte[] replyPayloadBytes;
+        final int deliveryMode;
+        final boolean txEnabled;
+        final boolean rawTextPayload;
         final boolean xsdEnabled;
         final boolean measureInJvmTransit;
+        final long requestTimeoutNanos;
+        final Integer explicitTotalConsumers;
         final String effectiveSendMode;
         final String latencyMetric;
         final String latencyUnit;
@@ -297,11 +590,14 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         final SweepOrchestrator orchestrator;
 
         final ReentrantLock scaleLock = new ReentrantLock();
-        final List<DefaultMessageListenerContainer> consumerContainers = new ArrayList<>();
+        final CopyOnWriteArrayList<SharedConsumerConnectionSlot> consumerConnectionSlots = new CopyOnWriteArrayList<>();
+        final List<BenchmarkListenerContainer> consumerContainers = new ArrayList<>();
+        final CopyOnWriteArrayList<SharedConsumerConnectionSlot> responderConnectionSlots = new CopyOnWriteArrayList<>();
+        final List<BenchmarkListenerContainer> responderContainers = new ArrayList<>();
         final List<ProducerConnectionSlot> producerConnectionSlots = new ArrayList<>();
         final List<ProducerWorkerHandle> producerWorkers = new ArrayList<>();
         final Set<ExecutorService> activeIoExecutors = ConcurrentHashMap.newKeySet();
-        final ConcurrentHashMap<String, Long> inFlightRequestNanos = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<String, PendingRequest> inFlightRequests = new ConcurrentHashMap<>();
         final ConcurrentLinkedQueue<CachedReplySender> allReplySenders = new ConcurrentLinkedQueue<>();
         final ThreadLocal<CachedReplySender> replySendersByThread;
 
@@ -309,13 +605,19 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         final AtomicBoolean purging = new AtomicBoolean(false);
         final AtomicBoolean inReconnectWindow = new AtomicBoolean(false);
         final AtomicBoolean abortDispatched = new AtomicBoolean(false);
+        final AtomicBoolean measurementGateOpen;
+        final AtomicBoolean warmupActive = new AtomicBoolean(false);
+        final AtomicBoolean drainTimeoutLogged = new AtomicBoolean(false);
 
         final AtomicLong producedCount = new AtomicLong(0);
         final AtomicLong consumedCount = new AtomicLong(0);
         final AtomicLong claimedMessages = new AtomicLong(0);
         final AtomicLong purgedMessages = new AtomicLong(0);
         final AtomicLong lastReconnectLogMs = new AtomicLong(0);
+        final AtomicLong lastReplyTimeoutLogMs = new AtomicLong(0);
         final AtomicLong producerIntervalNanos = new AtomicLong(0);
+        final AtomicLong allProducedNano = new AtomicLong(0);
+        final AtomicLong lastConsumedNano = new AtomicLong(0);
 
         volatile ConnectionFactory underlyingConnectionFactory;
         volatile Connection activeProbeConnection;
@@ -331,7 +633,12 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         volatile int activeThreads = 0;
         volatile int activeProducerThreads = 0;
         volatile int activeConsumerThreads = 0;
+        volatile int activeResponderThreads = 0;
         volatile int activeConnections = 0;
+        volatile int activeProducerConnections = 0;
+        volatile int activeConsumerConnections = 0;
+        volatile int activeResponderConnections = 0;
+        volatile int activeTotalConnections = 0;
         volatile int activeQueues;
         volatile long currentProducedRate = 0;
         volatile long currentConsumedRate = 0;
@@ -345,9 +652,15 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 int queues,
                 int maxConnectionsCeiling,
                 int payloadSize,
+                int replyPayloadSize,
+                boolean persistent,
+                boolean txEnabled,
+                boolean rawTextPayload,
                 boolean xsdEnabled,
                 boolean doPurge,
                 boolean measureInJvmTransit,
+                int requestTimeoutMs,
+                Integer explicitTotalConsumers,
                 String effectiveSendMode,
                 String latencyMetric,
                 String latencyUnit) {
@@ -358,8 +671,16 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             this.queues = queues;
             this.maxConnectionsCeiling = maxConnectionsCeiling;
             this.payloadSize = payloadSize;
+            byte[] replyBuf = new byte[Math.max(1, replyPayloadSize)];
+            Arrays.fill(replyBuf, (byte) 'r');
+            this.replyPayloadBytes = replyBuf;
+            this.deliveryMode = persistent ? DeliveryMode.PERSISTENT : DeliveryMode.NON_PERSISTENT;
+            this.txEnabled = txEnabled;
+            this.rawTextPayload = rawTextPayload;
             this.xsdEnabled = xsdEnabled;
             this.measureInJvmTransit = measureInJvmTransit;
+            this.requestTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(100L, requestTimeoutMs));
+            this.explicitTotalConsumers = explicitTotalConsumers;
             this.effectiveSendMode = effectiveSendMode;
             this.latencyMetric = latencyMetric;
             this.latencyUnit = latencyUnit;
@@ -370,6 +691,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             this.telemetry = new RunTelemetryCollector(role);
             this.orchestrator = new SweepOrchestrator();
             this.purging.set(doPurge);
+            this.measurementGateOpen = new AtomicBoolean(!plan.countBased());
             this.phase = doPurge ? "PURGING" : "CONNECTING";
             this.activeQueues = queues;
             this.replySendersByThread = ThreadLocal.withInitial(() -> {
@@ -448,7 +770,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         }
 
         String role = config.getOrDefault("role", "BOTH").trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("BOTH", "SENDER", "RECEIVER", "REQUESTER", "RESPONDER").contains(role)) {
+        if (!SUPPORTED_ROLES.contains(role)) {
             return StartOutcome.invalid("Unsupported workload role: " + role);
         }
 
@@ -495,7 +817,14 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             }
             final String queuePattern = rawQueuePattern;
             final String replyQueuePattern = rawReplyPattern;
-            final boolean usesReplyQueues = "REQUESTER".equals(role) || "RESPONDER".equals(role);
+            final boolean usesReplyQueues =
+                    "REQUESTER".equals(role) || "RESPONDER".equals(role) || "ROUNDTRIP".equals(role);
+
+            if (usesReplyQueues && queuePattern.equals(replyQueuePattern)) {
+                String err = "Reply queue pattern must differ from request queue pattern (" + queuePattern + ").";
+                addUiLog("[ERR] " + err);
+                return StartOutcome.invalid(err);
+            }
 
             final int configuredQueues = parseInt(config.get("queues"), 1, 1, 500);
             final int configuredMaxConnections = parseInt(
@@ -504,9 +833,17 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     1,
                     SweepPlan.MAX_CONFIGURED_CONNECTIONS
             );
-            final int pThreads = parseInt(config.get("producerThreads"), 1, 1, 1000);
-            final int cThreads = parseInt(config.get("consumerThreads"), 1, 1, 1000);
+            final int pThreads = parseInt(config.get("producerThreads"), 1, 1, MAX_WORKER_THREADS);
+            final int cThreads = parseInt(config.get("consumerThreads"), 1, 1, MAX_WORKER_THREADS);
+            final Integer explicitTotalConsumers = parseNullableInt(
+                    config.get("totalConsumerThreads"), 1, MAX_WORKER_THREADS);
             final int payloadSize = parseInt(config.get("payloadSize"), 1024, 1, 10_485_760);
+            final int replyPayloadSize = parseInt(config.get("replyPayloadSize"), payloadSize, 1, 10_485_760);
+            final int requestTimeoutMs = parseInt(
+                    config.get("requestTimeoutMs"), DEFAULT_REQUEST_TIMEOUT_MS, 100, 120_000);
+            final boolean rawTextPayload =
+                    "TEXT".equalsIgnoreCase(config.getOrDefault("payloadFormat", "BYTES").trim())
+                            || "TEXT_MESSAGE".equalsIgnoreCase(config.getOrDefault("payloadFormat", "").trim());
             final boolean txEnabled = Boolean.parseBoolean(config.getOrDefault("txEnabled", "false"));
             final boolean persistent = Boolean.parseBoolean(config.getOrDefault("persistent", "true"));
             // Finding 5: Destructive queue purging defaults strictly to false
@@ -551,8 +888,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 compiledHeaders = null;
             }
 
+            String sweepPlanRole = "ROUNDTRIP".equals(role) ? "REQUESTER" : role;
             final SweepPlan plan = SweepPlan.fromConfig(
-                    config, protocol, role, configuredQueues, pThreads, cThreads,
+                    config, protocol, sweepPlanRole, configuredQueues, pThreads, cThreads,
                     configuredMaxConnections, payloadSize, compiledEnvelope != null);
 
             final int queues = plan.isStepped()
@@ -562,6 +900,11 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
 
             if (queues > 1 && !queuePattern.contains("{n}")) {
                 addUiLog("[INFO] Pattern '" + queuePattern + "' has no {n}; appending .1.." + queues + " automatically.");
+            }
+            if ("CORE".equalsIgnoreCase(protocol)
+                    && ((compiledEnvelope == null && rawTextPayload)
+                            || (compiledEnvelope != null && compiledEnvelope.jmsFormat() == JmsPayloadFormat.TEXT_MESSAGE))) {
+                addUiLog("[INFO] TextMessage over Artemis CORE encodes strings as UTF-16 (~2x wire/journal bytes); use BytesMessage for exact byte parity.");
             }
 
             final String latencyModeOpt = config.getOrDefault("latencyMode", "").trim();
@@ -612,9 +955,15 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     queues,
                     maxConnections,
                     payloadSize,
+                    replyPayloadSize,
+                    persistent,
+                    txEnabled,
+                    rawTextPayload,
                     compiledEnvelope != null,
                     doPurge,
                     measureInJvmTransit,
+                    requestTimeoutMs,
+                    explicitTotalConsumers,
                     effectiveSendMode,
                     latencyMetric,
                     latencyUnit
@@ -734,10 +1083,13 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             ctx.producedCount.set(0);
             ctx.consumedCount.set(0);
             ctx.claimedMessages.set(0);
+            ctx.allProducedNano.set(0L);
+            ctx.lastConsumedNano.set(0L);
+            ctx.drainTimeoutLogged.set(false);
             ctx.completedElapsedSec = 0;
             ctx.phaseStartElapsedSec = 0;
             ctx.currentPhasePlannedSec = 0;
-            ctx.inFlightRequestNanos.clear();
+            ctx.inFlightRequests.clear();
             ctx.measureStartTimeMs = System.currentTimeMillis();
 
             String firstQueue = resolveQueueName(queuePattern, 1, queues);
@@ -762,6 +1114,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     ctx.stepIndex = stepNumber;
                     ctx.phase = "SCALING";
                     ctx.currentPhasePlannedSec = 0;
+                    if (ctx.plan.countBased()) {
+                        ctx.measurementGateOpen.set(false);
+                    }
                 }
 
                 @Override
@@ -776,6 +1131,24 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     ctx.completedElapsedSec = completedElapsedSec;
                     ctx.phaseStartElapsedSec = completedElapsedSec;
                     ctx.currentPhasePlannedSec = plannedPhaseDurationSec;
+
+                    if ("WARMUP".equals(phase)) {
+                        ctx.warmupActive.set(true);
+                        ctx.measurementGateOpen.set(true);
+                        unparkAllProducerWorkers(ctx);
+                    } else if ("MEASURING".equals(phase)) {
+                        ctx.warmupActive.set(false);
+                        if (ctx.plan.countBased()) {
+                            ctx.claimedMessages.set(0L);
+                            ctx.producedCount.set(0L);
+                            ctx.consumedCount.set(0L);
+                            ctx.allProducedNano.set(0L);
+                            ctx.lastConsumedNano.set(0L);
+                            ctx.drainTimeoutLogged.set(false);
+                        }
+                        ctx.measurementGateOpen.set(true);
+                        unparkAllProducerWorkers(ctx);
+                    }
                 }
 
                 @Override
@@ -805,6 +1178,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 public String describeActiveConcurrency() {
                     int p = ctx.activeProducerThreads;
                     int c = ctx.activeConsumerThreads;
+                    if ("ROUNDTRIP".equals(ctx.role)) {
+                        return p + " Req / " + ctx.activeResponderThreads + " Resp";
+                    }
                     if (p > 0 && c > 0) {
                         return p + " P / " + c + " C";
                     } else if (p > 0) {
@@ -817,13 +1193,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
 
                 @Override
                 public boolean isCountTargetReached() {
-                    if (!ctx.plan.countBased()) {
-                        return false;
-                    }
-                    if ("RECEIVER".equals(ctx.role) || "RESPONDER".equals(ctx.role)) {
-                        return ctx.consumedCount.get() >= ctx.plan.targetMessageCount();
-                    }
-                    return ctx.producedCount.get() >= ctx.plan.targetMessageCount();
+                    return isRunCountTargetSatisfied(ctx);
                 }
 
                 @Override
@@ -856,6 +1226,8 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             ctx.cancelRequested.set(true);
             ctx.purging.set(false);
             ctx.inReconnectWindow.set(false);
+            ctx.warmupActive.set(false);
+            ctx.measurementGateOpen.set(true);
             ctx.phase = "STOPPING";
             lifecycleState.set(EngineLifecycleState.STOPPING);
 
@@ -868,7 +1240,15 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             }
 
             ctx.endTimeMs = System.currentTimeMillis();
-            if (ctx.measureStartTimeMs > 0 && ctx.endTimeMs > ctx.measureStartTimeMs) {
+            List<StepRateSnapshot> stepRates = ctx.telemetry.getStepRateSnapshots();
+            if (completedReport != null
+                    && !completedReport.stepSummaries().isEmpty()
+                    && stepRates.size() == completedReport.stepSummaries().size()) {
+                int refIdx = selectReferenceStepIndex(completedReport);
+                StepRateSnapshot refRates = stepRates.get(refIdx);
+                ctx.currentProducedRate = Math.round(refRates.sentPerSec());
+                ctx.currentConsumedRate = Math.round(refRates.recvPerSec());
+            } else if (ctx.measureStartTimeMs > 0 && ctx.endTimeMs > ctx.measureStartTimeMs) {
                 long totalSec = Math.max(1L, (ctx.endTimeMs - ctx.measureStartTimeMs) / 1_000L);
                 ctx.currentProducedRate = ctx.producedCount.get() / totalSec;
                 ctx.currentConsumedRate = ctx.consumedCount.get() / totalSec;
@@ -884,7 +1264,12 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             ctx.activeThreads = 0;
             ctx.activeProducerThreads = 0;
             ctx.activeConsumerThreads = 0;
+            ctx.activeResponderThreads = 0;
             ctx.activeConnections = 0;
+            ctx.activeProducerConnections = 0;
+            ctx.activeConsumerConnections = 0;
+            ctx.activeResponderConnections = 0;
+            ctx.activeTotalConnections = 0;
             ctx.activeQueues = 0;
             ctx.phase = "IDLE";
 
@@ -893,6 +1278,75 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             }
             addUiLog("[DONE] Benchmark completely and cleanly shut down.");
             lifecycleState.set(EngineLifecycleState.IDLE);
+        }
+    }
+
+    private static int selectReferenceStepIndex(RunReport report) {
+        List<SweepStepSummary> summaries = report.stepSummaries();
+        if (summaries.size() <= 1 || report.highlights() == null) {
+            return 0;
+        }
+        int optimalThreads = report.highlights().optimalThreads();
+        for (int i = 0; i < summaries.size(); i++) {
+            if (summaries.get(i).threads() == optimalThreads) {
+                return i;
+            }
+        }
+        int peakIdx = 0;
+        for (int i = 1; i < summaries.size(); i++) {
+            if (summaries.get(i).primaryMsgPerSec() > summaries.get(peakIdx).primaryMsgPerSec()) {
+                peakIdx = i;
+            }
+        }
+        return peakIdx;
+    }
+
+    private boolean isRunCountTargetSatisfied(RunContext ctx) {
+        if (!ctx.plan.countBased()) {
+            return false;
+        }
+        long target = ctx.plan.targetMessageCount();
+        if (target <= 0L) {
+            return false;
+        }
+        if ("SENDER".equals(ctx.role)) {
+            return ctx.producedCount.get() >= target;
+        }
+        if ("RECEIVER".equals(ctx.role) || "RESPONDER".equals(ctx.role)) {
+            return ctx.consumedCount.get() >= target;
+        }
+        // BOTH, REQUESTER, ROUNDTRIP require both production and consumption/replies to complete
+        if (ctx.producedCount.get() < target) {
+            return false;
+        }
+        if (ctx.consumedCount.get() >= target) {
+            return true;
+        }
+        long allSentAt = ctx.allProducedNano.get();
+        if (allSentAt == 0L) {
+            long now = System.nanoTime();
+            ctx.allProducedNano.compareAndSet(0L, now);
+            allSentAt = ctx.allProducedNano.get();
+        }
+        long lastProgressNano = Math.max(allSentAt, ctx.lastConsumedNano.get());
+        if (System.nanoTime() - lastProgressNano >= COUNT_DRAIN_IDLE_TIMEOUT_NANOS) {
+            if (ctx.drainTimeoutLogged.compareAndSet(false, true)) {
+                addUiLog("[WARN] Count target drain timeout ("
+                        + ctx.consumedCount.get() + "/" + target + " consumed); finalizing run.");
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void unparkAllProducerWorkers(RunContext ctx) {
+        ctx.scaleLock.lock();
+        try {
+            for (ProducerWorkerHandle handle : ctx.producerWorkers) {
+                LockSupport.unpark(handle.thread());
+            }
+        } finally {
+            ctx.scaleLock.unlock();
         }
     }
 
@@ -930,7 +1384,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             SweepPlan plan = ctx.plan;
             int queues = ctx.queues;
 
-            boolean hasProducers = "SENDER".equals(role) || "BOTH".equals(role) || "REQUESTER".equals(role);
+            boolean isRoundTrip = "ROUNDTRIP".equals(role);
+            boolean isRequesterLike = "REQUESTER".equals(role) || isRoundTrip;
+            boolean hasProducers = "SENDER".equals(role) || "BOTH".equals(role) || isRequesterLike;
             boolean hasConsumers = !"SENDER".equals(role);
 
             if (hasProducers) {
@@ -943,37 +1399,79 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 ctx.telemetry.setExpectedIntervalMicros(0L);
             }
 
-            int activeConsumerConns = 0;
+            int desiredConsumerThreads = 0;
+            int desiredConsumerConnections = 0;
             if (hasConsumers) {
-                String listenPattern = "REQUESTER".equals(role) ? replyQueuePattern : queuePattern;
-                int desiredConsumerThreads;
-                int desiredConsumerConnections;
-
                 if ("RECEIVER".equals(role) || "RESPONDER".equals(role)) {
-                    desiredConsumerThreads = stepThreads;
-                    desiredConsumerConnections = targetConnections;
+                    desiredConsumerThreads = Math.clamp(stepThreads, 1, MAX_WORKER_THREADS);
+                    desiredConsumerConnections = Math.min(maxConnectionsCeiling, targetConnections);
                 } else if (plan.isStepped()) {
                     if (plan.consumerSweepPolicy() == ConsumerSweepPolicy.MATCH_STEPS) {
-                        desiredConsumerThreads = stepThreads;
-                        desiredConsumerConnections = targetConnections;
+                        desiredConsumerThreads = Math.clamp(stepThreads, 1, MAX_WORKER_THREADS);
+                        desiredConsumerConnections = Math.min(maxConnectionsCeiling, targetConnections);
                     } else {
-                        desiredConsumerThreads = Math.max(queues * configuredConsumerThreadsPerQueue,
-                                Math.min(plan.maxThreadsInPlan(), 64));
-                        desiredConsumerConnections = Math.max(queues, Math.min(maxConnectionsCeiling, 32));
+                        int baseConsumers = ctx.explicitTotalConsumers != null
+                                ? ctx.explicitTotalConsumers
+                                : Math.min(MAX_WORKER_THREADS, queues * configuredConsumerThreadsPerQueue);
+                        desiredConsumerThreads = Math.clamp(
+                                Math.max(baseConsumers, Math.min(plan.maxThreadsInPlan(), 64)),
+                                1,
+                                MAX_WORKER_THREADS
+                        );
+                        desiredConsumerConnections = Math.min(maxConnectionsCeiling,
+                                Math.max(1, Math.min(desiredConsumerThreads, 32)));
                     }
                 } else {
-                    desiredConsumerThreads = queues * configuredConsumerThreadsPerQueue;
+                    int baseConsumers = ctx.explicitTotalConsumers != null
+                            ? ctx.explicitTotalConsumers
+                            : Math.min(MAX_WORKER_THREADS, queues * configuredConsumerThreadsPerQueue);
+                    desiredConsumerThreads = Math.clamp(baseConsumers, 1, MAX_WORKER_THREADS);
                     desiredConsumerConnections = Math.min(maxConnectionsCeiling, desiredConsumerThreads);
                 }
+            }
 
-                activeConsumerConns = scaleConsumerContainers(
-                        ctx, listenPattern, queues, desiredConsumerThreads,
-                        desiredConsumerConnections, txEnabled);
+            // 1. Scale primary consumers / reply listeners first so reply queues are ready
+            int activeConsumerConns = 0;
+            if (hasConsumers) {
+                String listenPattern = isRequesterLike ? replyQueuePattern : queuePattern;
+                activeConsumerConns = scaleListenerPool(
+                        ctx,
+                        ctx.consumerConnectionSlots,
+                        ctx.consumerContainers,
+                        listenPattern,
+                        queues,
+                        desiredConsumerThreads,
+                        desiredConsumerConnections,
+                        txEnabled,
+                        false
+                );
                 ctx.activeConsumerThreads = desiredConsumerThreads;
             } else {
                 ctx.activeConsumerThreads = 0;
             }
+            ctx.activeConsumerConnections = activeConsumerConns;
 
+            // 2. Scale embedded responder pool when running self-contained ROUNDTRIP
+            int activeResponderConns = 0;
+            if (isRoundTrip && ctx.isActive()) {
+                activeResponderConns = scaleListenerPool(
+                        ctx,
+                        ctx.responderConnectionSlots,
+                        ctx.responderContainers,
+                        queuePattern,
+                        queues,
+                        desiredConsumerThreads,
+                        desiredConsumerConnections,
+                        txEnabled,
+                        true
+                );
+                ctx.activeResponderThreads = desiredConsumerThreads;
+            } else {
+                ctx.activeResponderThreads = 0;
+            }
+            ctx.activeResponderConnections = activeResponderConns;
+
+            // 3. Scale producers / closed-loop requesters; publish connection counts before starting worker threads
             int activeProducerConns = 0;
             if (hasProducers && ctx.isActive()) {
                 int desiredProducerConns = Math.max(
@@ -982,19 +1480,31 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     trimProducerWorkers(ctx, stepThreads);
                 }
                 activeProducerConns = scaleProducerConnectionSlots(ctx, desiredProducerConns);
+                ctx.activeProducerConnections = activeProducerConns;
+                ctx.activeTotalConnections = activeProducerConns + activeConsumerConns + activeResponderConns;
+                ctx.activeConnections = hasProducers && hasConsumers
+                        ? Math.max(activeProducerConns, Math.max(activeConsumerConns, activeResponderConns))
+                        : (hasProducers ? activeProducerConns : activeConsumerConns);
+                ctx.activeThreads = stepThreads;
+
                 scaleProducerWorkers(
                         ctx, stepThreads, queues,
                         queuePattern, replyQueuePattern, usesReplyQueues,
                         payloadSize, txEnabled, persistent, compiledEnvelope, compiledHeaders,
                         maxProducerRecoveryAttempts);
-                ctx.activeProducerThreads = stepThreads;
+                ctx.activeProducerThreads = ctx.producerWorkers.size();
             } else if (!hasProducers) {
                 ctx.activeProducerThreads = 0;
+                ctx.activeProducerConnections = 0;
             }
 
             ctx.activeThreads = stepThreads;
+            ctx.activeProducerConnections = activeProducerConns;
+            ctx.activeConsumerConnections = activeConsumerConns;
+            ctx.activeResponderConnections = activeResponderConns;
+            ctx.activeTotalConnections = activeProducerConns + activeConsumerConns + activeResponderConns;
             ctx.activeConnections = hasProducers && hasConsumers
-                    ? Math.max(activeProducerConns, activeConsumerConns)
+                    ? Math.max(activeProducerConns, Math.max(activeConsumerConns, activeResponderConns))
                     : (hasProducers ? activeProducerConns : activeConsumerConns);
         } finally {
             ctx.scaleLock.unlock();
@@ -1039,13 +1549,16 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         return ctx.producerConnectionSlots.size();
     }
 
-    private int scaleConsumerContainers(
+    private int scaleListenerPool(
             RunContext ctx,
+            CopyOnWriteArrayList<SharedConsumerConnectionSlot> connectionSlots,
+            List<BenchmarkListenerContainer> containers,
             String listenPattern,
             int queues,
             int totalConsumerThreads,
             int maxConnections,
-            boolean txEnabled
+            boolean txEnabled,
+            boolean embeddedResponder
     ) {
         ConnectionFactory rawFactory = ctx.underlyingConnectionFactory;
         if (rawFactory == null || totalConsumerThreads <= 0 || !ctx.isActive()) {
@@ -1053,19 +1566,51 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         }
 
         int activeQueuesAtStep = Math.min(totalConsumerThreads, queues);
-        int effectiveMaxConns = Math.max(activeQueuesAtStep, maxConnections);
-        int desiredContainers = Math.max(1, Math.min(totalConsumerThreads, effectiveMaxConns));
+        int desiredPhysicalSlots = Math.max(1, Math.min(totalConsumerThreads, Math.max(1, maxConnections)));
+        int desiredContainers = Math.min(totalConsumerThreads, Math.max(activeQueuesAtStep, desiredPhysicalSlots));
 
-        SessionAwareMessageListener<Message> runBoundListener =
-                (msg, sess) -> handleInboundMessage(ctx, msg, sess);
+        // 1. Scale shared physical TCP connection slots strictly within maxConnections
+        List<SharedConsumerConnectionSlot> newlyAddedSlots = new ArrayList<>();
+        while (connectionSlots.size() < desiredPhysicalSlots && ctx.isActive()) {
+            SharedConsumerConnectionSlot slot = new SharedConsumerConnectionSlot(rawFactory, ctx.cancelRequested::get);
+            connectionSlots.add(slot);
+            newlyAddedSlots.add(slot);
+        }
+        if (!newlyAddedSlots.isEmpty() && ctx.isActive()) {
+            runBoundedVirtualTasks(ctx, newlyAddedSlots, IO_VIRTUAL_THREAD_CONCURRENCY, slot -> {
+                if (!ctx.isActive()) {
+                    return;
+                }
+                try {
+                    slot.acquireProxy();
+                } catch (Exception ignored) {
+                    // DMLC recovery backoff reconnects lazily during failover windows
+                }
+            });
+        }
 
-        List<DefaultMessageListenerContainer> newlyCreated = new ArrayList<>();
-        while (ctx.consumerContainers.size() < desiredContainers && ctx.isActive()) {
-            int idx = ctx.consumerContainers.size();
+        List<SharedConsumerConnectionSlot> excessSlots = new ArrayList<>();
+        while (connectionSlots.size() > desiredPhysicalSlots) {
+            excessSlots.add(connectionSlots.removeLast());
+        }
+        if (!excessSlots.isEmpty()) {
+            runBoundedVirtualTasks(ctx, excessSlots, IO_VIRTUAL_THREAD_CONCURRENCY, slot -> slot.close());
+        }
+
+        // 2. Scale listener containers multiplexed across the bounded physical connection slots
+        List<BenchmarkListenerContainer> newlyCreated = new ArrayList<>();
+        while (containers.size() < desiredContainers && ctx.isActive()) {
+            int idx = containers.size();
             String queueName = resolveQueueName(listenPattern, (idx % queues) + 1, queues);
 
-            DefaultMessageListenerContainer dmlc = new DefaultMessageListenerContainer();
-            dmlc.setConnectionFactory(Objects.requireNonNull(rawFactory));
+            BenchmarkListenerContainer dmlc = new BenchmarkListenerContainer();
+            StripedConsumerConnectionFactory stripedFactory =
+                    new StripedConsumerConnectionFactory(connectionSlots, ctx.cancelRequested::get, idx);
+            SessionAwareMessageListener<Message> runBoundListener = embeddedResponder
+                    ? (msg, sess) -> handleEmbeddedResponderMessage(ctx, dmlc, msg, sess, txEnabled)
+                    : (msg, sess) -> handleInboundMessage(ctx, dmlc, msg, sess, txEnabled);
+
+            dmlc.setConnectionFactory(stripedFactory);
             dmlc.setDestinationName(Objects.requireNonNull(queueName));
             dmlc.setCacheLevel(DefaultMessageListenerContainer.CACHE_CONSUMER);
             dmlc.setSessionTransacted(txEnabled);
@@ -1080,7 +1625,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             dmlc.setMessageListener(runBoundListener);
             dmlc.initialize();
 
-            ctx.consumerContainers.add(dmlc);
+            containers.add(dmlc);
             newlyCreated.add(dmlc);
         }
 
@@ -1092,9 +1637,9 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             });
         }
 
-        List<DefaultMessageListenerContainer> extraContainers = new ArrayList<>();
-        while (ctx.consumerContainers.size() > desiredContainers) {
-            extraContainers.add(ctx.consumerContainers.removeLast());
+        List<BenchmarkListenerContainer> extraContainers = new ArrayList<>();
+        while (containers.size() > desiredContainers) {
+            extraContainers.add(containers.removeLast());
         }
         if (!extraContainers.isEmpty()) {
             runBoundedVirtualTasks(ctx, extraContainers, IO_VIRTUAL_THREAD_CONCURRENCY, extra -> {
@@ -1105,13 +1650,14 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             });
         }
 
-        int activeContainerCount = Math.min(desiredContainers, ctx.consumerContainers.size());
+        int activeContainerCount = Math.min(desiredContainers, containers.size());
         for (int qIdx = 0; qIdx < activeQueuesAtStep && ctx.isActive(); qIdx++) {
-            int threadsForQueue = (totalConsumerThreads / queues) + (qIdx < (totalConsumerThreads % queues) ? 1 : 0);
+            int threadsForQueue = (totalConsumerThreads / activeQueuesAtStep)
+                    + (qIdx < (totalConsumerThreads % activeQueuesAtStep) ? 1 : 0);
 
-            List<DefaultMessageListenerContainer> queueContainers = new ArrayList<>();
+            List<BenchmarkListenerContainer> queueContainers = new ArrayList<>();
             for (int cIdx = qIdx; cIdx < activeContainerCount; cIdx += queues) {
-                queueContainers.add(ctx.consumerContainers.get(cIdx));
+                queueContainers.add(containers.get(cIdx));
             }
             if (queueContainers.isEmpty()) {
                 continue;
@@ -1123,7 +1669,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
 
             for (int j = 0; j < k; j++) {
                 int targetForContainer = Math.max(1, basePerContainer + (j < remPerContainer ? 1 : 0));
-                DefaultMessageListenerContainer c = queueContainers.get(j);
+                BenchmarkListenerContainer c = queueContainers.get(j);
                 if (targetForContainer > c.getMaxConcurrentConsumers()) {
                     c.setMaxConcurrentConsumers(targetForContainer);
                     c.setConcurrentConsumers(targetForContainer);
@@ -1135,7 +1681,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             }
         }
 
-        return activeContainerCount;
+        return connectionSlots.size();
     }
 
     private void scaleProducerWorkers(
@@ -1194,6 +1740,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         while (ctx.producerWorkers.size() > targetProducerThreads) {
             ProducerWorkerHandle handle = ctx.producerWorkers.removeLast();
             handle.active().set(false);
+            LockSupport.unpark(handle.thread());
             removed.add(handle);
         }
         joinAndStopProducerHandles(removed);
@@ -1236,39 +1783,62 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         Thread.interrupted();
 
         List<ProducerWorkerHandle> activeHandles;
-        List<ProducerConnectionSlot> slotsToClose;
-        List<DefaultMessageListenerContainer> containersToClose;
+        List<ProducerConnectionSlot> producerSlotsToClose;
+        List<BenchmarkListenerContainer> responderContainersToClose;
+        List<SharedConsumerConnectionSlot> responderSlotsToClose;
+        List<BenchmarkListenerContainer> consumerContainersToClose;
+        List<SharedConsumerConnectionSlot> consumerSlotsToClose;
 
         ctx.scaleLock.lock();
         try {
             activeHandles = new ArrayList<>(ctx.producerWorkers);
             ctx.producerWorkers.clear();
-            slotsToClose = new ArrayList<>(ctx.producerConnectionSlots);
+            producerSlotsToClose = new ArrayList<>(ctx.producerConnectionSlots);
             ctx.producerConnectionSlots.clear();
-            containersToClose = new ArrayList<>(ctx.consumerContainers);
+            responderContainersToClose = new ArrayList<>(ctx.responderContainers);
+            ctx.responderContainers.clear();
+            responderSlotsToClose = new ArrayList<>(ctx.responderConnectionSlots);
+            ctx.responderConnectionSlots.clear();
+            consumerContainersToClose = new ArrayList<>(ctx.consumerContainers);
             ctx.consumerContainers.clear();
+            consumerSlotsToClose = new ArrayList<>(ctx.consumerConnectionSlots);
+            ctx.consumerConnectionSlots.clear();
         } finally {
             ctx.scaleLock.unlock();
         }
 
-        // 1. Signal and stop producers first; closing slots unblocks any flow-controlled send()
+        // 1. Signal and stop producers/requesters first; closing slots unblocks any flow-controlled send()
         if (!activeHandles.isEmpty()) {
             for (ProducerWorkerHandle h : activeHandles) {
                 h.active().set(false);
+                LockSupport.unpark(h.thread());
             }
             joinAndStopProducerHandles(activeHandles);
             addUiLog("[OK] Producer threads gracefully finished and stopped.");
         }
 
-        if (!slotsToClose.isEmpty()) {
-            runBoundedVirtualTasks(null, slotsToClose, IO_VIRTUAL_THREAD_CONCURRENCY, slot -> slot.close());
-            addUiLog("[OK] Producer connections (" + slotsToClose.size() + ") closed gracefully.");
+        if (!producerSlotsToClose.isEmpty()) {
+            runBoundedVirtualTasks(null, producerSlotsToClose, IO_VIRTUAL_THREAD_CONCURRENCY, slot -> slot.close());
+            addUiLog("[OK] Producer connections (" + producerSlotsToClose.size() + ") closed gracefully.");
         }
 
-        // 2. Shut down consumer containers in parallel on Virtual Threads
-        if (!containersToClose.isEmpty()) {
+        // 2. Shut down embedded responder containers and connections (ROUNDTRIP)
+        if (!responderContainersToClose.isEmpty()) {
+            runBoundedVirtualTasks(null, responderContainersToClose, IO_VIRTUAL_THREAD_CONCURRENCY, c -> {
+                try {
+                    c.shutdown();
+                } catch (Exception ignored) {
+                }
+            });
+        }
+        if (!responderSlotsToClose.isEmpty()) {
+            runBoundedVirtualTasks(null, responderSlotsToClose, IO_VIRTUAL_THREAD_CONCURRENCY, slot -> slot.close());
+        }
+
+        // 3. Shut down consumer / reply-listener containers and shared consumer connections
+        if (!consumerContainersToClose.isEmpty()) {
             addUiLog("[STOP] Shutting down consumers gracefully...");
-            runBoundedVirtualTasks(null, containersToClose, IO_VIRTUAL_THREAD_CONCURRENCY, c -> {
+            runBoundedVirtualTasks(null, consumerContainersToClose, IO_VIRTUAL_THREAD_CONCURRENCY, c -> {
                 try {
                     c.shutdown();
                 } catch (Exception ignored) {
@@ -1276,8 +1846,11 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             });
             addUiLog("[OK] All consumers cleanly disconnected.");
         }
+        if (!consumerSlotsToClose.isEmpty()) {
+            runBoundedVirtualTasks(null, consumerSlotsToClose, IO_VIRTUAL_THREAD_CONCURRENCY, slot -> slot.close());
+        }
 
-        // 3. Close any cached RESPONDER MessageProducers bound to listener sessions
+        // 4. Close any cached RESPONDER MessageProducers bound to listener sessions
         CachedReplySender cached;
         while ((cached = ctx.allReplySenders.poll()) != null) {
             cached.closeQuietly();
@@ -1300,7 +1873,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             } catch (Exception ignored) {
             }
         }
-        ctx.inFlightRequestNanos.clear();
+        ctx.inFlightRequests.clear();
     }
 
     /**
@@ -1426,11 +1999,20 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             CompiledCustomHeaders compiledHeaders,
             int maxRecoveryAttempts
     ) {
-        String staticPayload = (compiledEnvelope == null) ? "x".repeat(Math.max(1, payloadSize)) : null;
+        int cleanPayloadSize = Math.max(1, payloadSize);
+        boolean useRawBytesPayload = compiledEnvelope == null && !ctx.rawTextPayload;
+        byte[] staticBytes = useRawBytesPayload ? new byte[cleanPayloadSize] : null;
+        if (staticBytes != null) {
+            Arrays.fill(staticBytes, (byte) 'x');
+        }
+        String staticText = (compiledEnvelope == null && ctx.rawTextPayload)
+                ? "x".repeat(cleanPayloadSize)
+                : null;
+
         int deliveryMode = persistent ? DeliveryMode.PERSISTENT : DeliveryMode.NON_PERSISTENT;
         int ackMode = txEnabled ? Session.SESSION_TRANSACTED : Session.AUTO_ACKNOWLEDGE;
-        boolean isRequesterRole = "REQUESTER".equals(ctx.role);
-        boolean attachReplyMeta = isRequesterRole && replyQueueName != null && !replyQueueName.isBlank();
+        boolean isRequesterLike = "REQUESTER".equals(ctx.role) || "ROUNDTRIP".equals(ctx.role);
+        boolean attachReplyMeta = isRequesterLike && replyQueueName != null && !replyQueueName.isBlank();
         boolean stampInJvmNano = ctx.measureInJvmTransit;
         boolean countBased = ctx.plan.countBased();
         long targetMessageCount = ctx.plan.targetMessageCount();
@@ -1451,14 +2033,19 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                     try (MessageProducer producer = session.createProducer(destination)) {
                         producer.setDeliveryMode(deliveryMode);
 
-                        boolean useBytesMessage = compiledEnvelope != null
-                                && compiledEnvelope.jmsFormat() == JmsPayloadFormat.BYTES_MESSAGE;
+                        boolean useBytesMessage = useRawBytesPayload
+                                || (compiledEnvelope != null
+                                        && compiledEnvelope.jmsFormat() == JmsPayloadFormat.BYTES_MESSAGE);
 
                         BytesMessage bytesMessage = useBytesMessage ? session.createBytesMessage() : null;
+                        if (bytesMessage != null && staticBytes != null) {
+                            bytesMessage.writeBytes(staticBytes);
+                            bytesMessage.reset();
+                        }
                         TextMessage textMessage = useBytesMessage
                                 ? null
                                 : (compiledEnvelope == null
-                                        ? session.createTextMessage(staticPayload)
+                                        ? session.createTextMessage(staticText)
                                         : session.createTextMessage());
 
                         Message outboundMessage = (bytesMessage != null)
@@ -1472,7 +2059,15 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                         long nextScheduledSendNano = System.nanoTime();
 
                         while (ctx.isActive() && workerActive.get() && !ctx.purging.get()) {
-                            if (countBased && targetMessageCount > 0) {
+                            if (!ctx.measurementGateOpen.get()) {
+                                if (!awaitMeasurementGate(ctx, workerActive)) {
+                                    break;
+                                }
+                                nextScheduledSendNano = System.nanoTime();
+                            }
+
+                            boolean countThisMessage = countBased && targetMessageCount > 0 && !ctx.warmupActive.get();
+                            if (countThisMessage) {
                                 if (ctx.claimedMessages.incrementAndGet() > targetMessageCount) {
                                     targetExhausted = true;
                                     break;
@@ -1502,7 +2097,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                                 compiledHeaders.applyTo(outboundMessage, queueName);
                             }
 
-                            int wireBytes = payloadSize;
+                            int wireBytes = cleanPayloadSize;
                             if (rendered != null) {
                                 if (bytesMessage != null) {
                                     byte[] utf8 = rendered.toUtf8Bytes();
@@ -1530,9 +2125,11 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                                 outboundMessage.setStringProperty(PROP_IN_JVM_RUN, ctx.runToken);
                                 outboundMessage.setLongProperty(PROP_IN_JVM_NANO, sendStartNano);
                             }
-                            if (isRequesterRole && correlationId != null
-                                    && ctx.inFlightRequestNanos.size() < MAX_TRACKED_INFLIGHT_REQUESTS) {
-                                ctx.inFlightRequestNanos.put(correlationId, sendStartNano);
+
+                            PendingRequest pendingRequest = null;
+                            if (isRequesterLike && correlationId != null) {
+                                pendingRequest = new PendingRequest(Thread.currentThread(), sendStartNano);
+                                ctx.inFlightRequests.put(correlationId, pendingRequest);
                             }
 
                             try {
@@ -1544,27 +2141,52 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                                 long sendMicros = Math.max(1L, (afterSendNano - sendStartNano) / 1_000L);
 
                                 // Record send latency only when role measures producer operation (not RTT or E2E transit)
-                                long producerSample = (isRequesterRole || stampInJvmNano) ? 0L : sendMicros;
+                                long producerSample = (isRequesterLike || stampInJvmNano) ? 0L : sendMicros;
                                 ctx.telemetry.recordProduced(wireBytes, producerSample);
 
-                                if (intervalNanos > 0L) {
-                                    // Advance schedule without post-stall catch-up bursts; HdrHistogram backfills omitted slots
-                                    nextScheduledSendNano = Math.max(nextScheduledSendNano + intervalNanos, afterSendNano);
-                                }
-
-                                long totalSent = ctx.producedCount.incrementAndGet();
+                                long totalSent = countThisMessage
+                                        ? ctx.producedCount.incrementAndGet()
+                                        : (!countBased ? ctx.producedCount.incrementAndGet() : ctx.producedCount.get());
                                 consecutiveFailures = 0;
                                 if (ctx.inReconnectWindow.compareAndSet(true, false)) {
                                     addUiLog("[OK] Failover / reconnect complete! Traffic resumed automatically.");
                                 }
-                                if (countBased && targetMessageCount > 0 && totalSent >= targetMessageCount) {
-                                    ctx.orchestrator.notifyTargetReached();
+
+                                // Closed-loop synchronous reply wait for REQUESTER and ROUNDTRIP
+                                if (pendingRequest != null) {
+                                    boolean replied = awaitReply(ctx, workerActive, pendingRequest, ctx.requestTimeoutNanos);
+                                    if (!replied) {
+                                        PendingRequest timedOut = ctx.inFlightRequests.remove(correlationId);
+                                        if (timedOut != null && ctx.isActive() && workerActive.get() && !ctx.purging.get()) {
+                                            ctx.telemetry.recordError();
+                                            logThrottledReplyTimeoutWarning(ctx, replyQueueName);
+                                        }
+                                    }
+                                    afterSendNano = System.nanoTime();
+                                }
+
+                                if (intervalNanos > 0L) {
+                                    // Stay locked to ideal grid across sub-interval jitter while skipping full omitted
+                                    // slots after stalls in 1:1 alignment with HdrHistogram Coordinated Omission backfill
+                                    nextScheduledSendNano += intervalNanos;
+                                    long lagNanos = afterSendNano - nextScheduledSendNano;
+                                    if (lagNanos >= intervalNanos) {
+                                        long omittedSlots = lagNanos / intervalNanos;
+                                        nextScheduledSendNano += omittedSlots * intervalNanos;
+                                    }
+                                }
+
+                                if (countThisMessage && totalSent >= targetMessageCount) {
+                                    ctx.allProducedNano.compareAndSet(0L, System.nanoTime());
+                                    if ("SENDER".equals(ctx.role) || ctx.consumedCount.get() >= targetMessageCount) {
+                                        ctx.orchestrator.notifyTargetReached();
+                                    }
                                 }
                             } catch (JMSException sendEx) {
                                 if (correlationId != null) {
-                                    ctx.inFlightRequestNanos.remove(correlationId);
+                                    ctx.inFlightRequests.remove(correlationId);
                                 }
-                                if (countBased && targetMessageCount > 0) {
+                                if (countThisMessage) {
                                     ctx.claimedMessages.decrementAndGet();
                                 }
                                 if (txEnabled) {
@@ -1609,6 +2231,42 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         }
     }
 
+    private boolean awaitMeasurementGate(RunContext ctx, AtomicBoolean workerActive) {
+        while (ctx.isActive() && workerActive.get() && !ctx.purging.get()) {
+            if (ctx.measurementGateOpen.get()) {
+                return true;
+            }
+            LockSupport.parkNanos(5_000_000L);
+            if (Thread.interrupted()) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean awaitReply(
+            RunContext ctx,
+            AtomicBoolean workerActive,
+            PendingRequest pending,
+            long timeoutNanos
+    ) {
+        long deadlineNano = System.nanoTime() + timeoutNanos;
+        while (ctx.isActive() && workerActive.get() && !ctx.purging.get()) {
+            if (pending.isCompleted()) {
+                return true;
+            }
+            long remainingNanos = deadlineNano - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                return pending.isCompleted();
+            }
+            LockSupport.parkNanos(Math.min(remainingNanos, MAX_PARK_SLICE_NANOS));
+            if (Thread.interrupted()) {
+                return pending.isCompleted();
+            }
+        }
+        return pending.isCompleted();
+    }
+
     private boolean awaitScheduledSendSlot(
             RunContext ctx,
             AtomicBoolean workerActive,
@@ -1643,6 +2301,14 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         }
     }
 
+    private void logThrottledReplyTimeoutWarning(RunContext ctx, String replyQueueName) {
+        long now = System.currentTimeMillis();
+        long prev = ctx.lastReplyTimeoutLogMs.get();
+        if (now - prev >= RECONNECT_LOG_THROTTLE_MS && ctx.lastReplyTimeoutLogMs.compareAndSet(prev, now)) {
+            addUiLog("[WARN] Timed out awaiting reply on " + replyQueueName + "; verify responder availability.");
+        }
+    }
+
     private boolean sleepDuringReconnect(RunContext ctx, long totalMs, AtomicBoolean workerActive) {
         long remaining = totalMs;
         while (remaining > 0 && ctx.isActive() && workerActive.get() && !ctx.purging.get()) {
@@ -1662,11 +2328,58 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
     public void onMessage(Message message, Session session) throws JMSException {
         RunContext ctx = this.activeRun;
         if (ctx != null) {
-            handleInboundMessage(ctx, message, session);
+            handleInboundMessage(ctx, null, message, session, ctx.txEnabled);
         }
     }
 
-    private void handleInboundMessage(RunContext ctx, Message message, Session session) throws JMSException {
+    private void handleEmbeddedResponderMessage(
+            RunContext ctx,
+            BenchmarkListenerContainer container,
+            Message message,
+            Session session,
+            boolean txEnabled
+    ) throws JMSException {
+        Destination replyTo = message.getJMSReplyTo();
+        if (replyTo != null) {
+            sendReplyWithCachedSender(ctx, container, message, session, replyTo, txEnabled);
+        }
+    }
+
+    private void sendReplyWithCachedSender(
+            RunContext ctx,
+            BenchmarkListenerContainer nullableContainer,
+            Message requestMessage,
+            Session session,
+            Destination replyTo,
+            boolean txEnabled
+    ) throws JMSException {
+        // Finding 9: Reuse cached anonymous MessageProducer bound to this JMS Session
+        CachedReplySender replySender = ctx.replySendersByThread.get();
+        try {
+            MessageProducer replyProducer = replySender.ensureProducer(
+                    session, ctx.deliveryMode, ctx.replyPayloadBytes);
+            BytesMessage replyMsg = replySender.replyMessage();
+            replyMsg.setJMSCorrelationID(requestMessage.getJMSCorrelationID());
+            replyProducer.send(replyTo, replyMsg);
+            if (txEnabled) {
+                session.commit();
+                if (nullableContainer != null) {
+                    nullableContainer.markTransactionCommittedByListener();
+                }
+            }
+        } catch (JMSException ex) {
+            replySender.closeQuietly();
+            throw ex;
+        }
+    }
+
+    private void handleInboundMessage(
+            RunContext ctx,
+            BenchmarkListenerContainer nullableContainer,
+            Message message,
+            Session session,
+            boolean txEnabled
+    ) throws JMSException {
         int messageBytes = extractMessageBytes(ctx, message);
         long latencyMicros = 0L;
         boolean recordedViaWallClock = false;
@@ -1675,29 +2388,35 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             Destination replyTo = message.getJMSReplyTo();
             if (replyTo != null) {
                 long t0 = System.nanoTime();
-                // Finding 9: Reuse cached anonymous MessageProducer bound to this JMS Session
-                CachedReplySender replySender = ctx.replySendersByThread.get();
-                try {
-                    MessageProducer replyProducer = replySender.ensureProducer(session);
-                    TextMessage replyMsg = replySender.replyMessage();
-                    replyMsg.setJMSCorrelationID(message.getJMSCorrelationID());
-                    replyProducer.send(replyTo, replyMsg);
-                    latencyMicros = Math.max(1L, (System.nanoTime() - t0) / 1_000L);
+                sendReplyWithCachedSender(ctx, nullableContainer, message, session, replyTo, txEnabled);
+                latencyMicros = Math.max(1L, (System.nanoTime() - t0) / 1_000L);
+                if (!ctx.plan.countBased() || !ctx.warmupActive.get()) {
                     ctx.producedCount.incrementAndGet();
-                } catch (JMSException ex) {
-                    replySender.closeQuietly();
-                    throw ex;
+                }
+                ctx.telemetry.recordProduced(ctx.replyPayloadBytes.length, 0L);
+            }
+        } else if ("REQUESTER".equals(ctx.role) || "ROUNDTRIP".equals(ctx.role)) {
+            String corrId = message.getJMSCorrelationID();
+            if (txEnabled) {
+                session.commit();
+                if (nullableContainer != null) {
+                    nullableContainer.markTransactionCommittedByListener();
                 }
             }
-        } else if ("REQUESTER".equals(ctx.role)) {
-            String corrId = message.getJMSCorrelationID();
+            long arrivalNano = System.nanoTime();
             if (corrId != null) {
-                Long sentNano = ctx.inFlightRequestNanos.remove(corrId);
-                if (sentNano != null) {
-                    latencyMicros = Math.max(1L, (System.nanoTime() - sentNano) / 1_000L);
+                PendingRequest pending = ctx.inFlightRequests.remove(corrId);
+                if (pending != null && pending.complete()) {
+                    latencyMicros = Math.max(1L, (arrivalNano - pending.sendStartNano) / 1_000L);
                 }
             }
         } else if ("RECEIVER".equals(ctx.role)) {
+            if (txEnabled) {
+                session.commit();
+                if (nullableContainer != null) {
+                    nullableContainer.markTransactionCommittedByListener();
+                }
+            }
             // Finding 6: Wall-clock JMSTimestamp transit in whole milliseconds without fabricated 1us precision
             long jmsTs = message.getJMSTimestamp();
             if (jmsTs > 0L) {
@@ -1706,6 +2425,12 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
                 recordedViaWallClock = true;
             }
         } else if (ctx.measureInJvmTransit) {
+            if (txEnabled) {
+                session.commit();
+                if (nullableContainer != null) {
+                    nullableContainer.markTransactionCommittedByListener();
+                }
+            }
             if (message.propertyExists(PROP_IN_JVM_NANO)
                     && ctx.runToken.equals(message.getStringProperty(PROP_IN_JVM_RUN))) {
                 long sentNano = message.getLongProperty(PROP_IN_JVM_NANO);
@@ -1717,20 +2442,32 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             ctx.telemetry.recordConsumed(messageBytes, latencyMicros);
         }
 
-        long totalRecv = ctx.consumedCount.incrementAndGet();
+        long nowNano = System.nanoTime();
+        ctx.lastConsumedNano.set(nowNano);
+        boolean countThisMessage = !ctx.plan.countBased() || !ctx.warmupActive.get();
+        long totalRecv = countThisMessage
+                ? ctx.consumedCount.incrementAndGet()
+                : ctx.consumedCount.get();
         if (ctx.inReconnectWindow.compareAndSet(true, false)) {
             addUiLog("[OK] Failover / reconnect complete! Consumer traffic resumed.");
         }
 
-        if (ctx.plan.countBased() && ctx.plan.targetMessageCount() > 0
-                && ("RECEIVER".equals(ctx.role) || "RESPONDER".equals(ctx.role))
+        if (ctx.plan.countBased()
+                && countThisMessage
+                && ctx.plan.targetMessageCount() > 0
+                && !"SENDER".equals(ctx.role)
                 && totalRecv >= ctx.plan.targetMessageCount()) {
-            ctx.orchestrator.notifyTargetReached();
+            if ("RECEIVER".equals(ctx.role)
+                    || "RESPONDER".equals(ctx.role)
+                    || ctx.producedCount.get() >= ctx.plan.targetMessageCount()) {
+                ctx.orchestrator.notifyTargetReached();
+            }
         }
     }
 
     private int extractMessageBytes(RunContext ctx, Message message) {
-        if (!ctx.xsdEnabled && !"RECEIVER".equals(ctx.role)) {
+        if (!ctx.xsdEnabled && !"RECEIVER".equals(ctx.role)
+                && !"REQUESTER".equals(ctx.role) && !"ROUNDTRIP".equals(ctx.role)) {
             return ctx.payloadSize;
         }
         try {
@@ -1779,6 +2516,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             ctx.cancelRequested.set(true);
             ctx.purging.set(false);
             ctx.inReconnectWindow.set(false);
+            ctx.measurementGateOpen.set(true);
             ctx.orchestrator.requestStop();
 
             Thread runner = ctx.runnerThread;
@@ -1879,7 +2617,12 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
         stats.put("activeThreads", running && ctx != null ? ctx.activeThreads : 0);
         stats.put("activeProducerThreads", running && ctx != null ? ctx.activeProducerThreads : 0);
         stats.put("activeConsumerThreads", running && ctx != null ? ctx.activeConsumerThreads : 0);
+        stats.put("activeResponderThreads", running && ctx != null ? ctx.activeResponderThreads : 0);
         stats.put("activeConnections", running && ctx != null ? ctx.activeConnections : 0);
+        stats.put("activeProducerConnections", running && ctx != null ? ctx.activeProducerConnections : 0);
+        stats.put("activeConsumerConnections", running && ctx != null ? ctx.activeConsumerConnections : 0);
+        stats.put("activeResponderConnections", running && ctx != null ? ctx.activeResponderConnections : 0);
+        stats.put("activeTotalConnections", running && ctx != null ? ctx.activeTotalConnections : 0);
         stats.put("configuredMaxConnections", ctx != null ? ctx.maxConnectionsCeiling : 0);
         stats.put("activeQueues", running && ctx != null ? ctx.activeQueues : 0);
         stats.put("p50Micros", tick != null ? tick.p50Micros() : 0.0);
@@ -1913,7 +2656,7 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
     static String resolveLatencyMetric(String role, boolean measureInJvmTransit) {
         return switch (role) {
             case "RECEIVER" -> "JMS_TIMESTAMP_TRANSIT_WALLCLOCK_MS";
-            case "REQUESTER" -> "REQUEST_REPLY_RTT_US";
+            case "REQUESTER", "ROUNDTRIP" -> "REQUEST_REPLY_RTT_US";
             case "RESPONDER" -> "RESPONDER_REPLY_SEND_US";
             case "BOTH" -> measureInJvmTransit ? "IN_JVM_TRANSIT_NANOTIME_US" : "PRODUCER_SEND_US";
             default -> "PRODUCER_SEND_US";
@@ -2042,6 +2785,18 @@ public class BenchmarkEngine implements SessionAwareMessageListener<Message> {
             return Math.max(min, Math.min(max, parsed));
         } catch (NumberFormatException e) {
             return defaultVal;
+        }
+    }
+
+    private Integer parseNullableInt(String value, int min, int max) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            int parsed = Integer.parseInt(value.trim());
+            return Math.max(min, Math.min(max, parsed));
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 

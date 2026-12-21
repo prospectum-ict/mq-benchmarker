@@ -24,9 +24,9 @@ Designed for integration architects, platform engineers, and middleware teams, M
 
 ## Key Features
 
-- **Multi-Protocol Messaging:** Native support for **Apache Artemis** and **Red Hat AMQ Broker** over both **CORE** (`artemis-jakarta-client`) and **AMQP 1.0** (`qpid-jms-client`), driven by deterministic physical TCP connection striping (`ProducerConnectionSlot`), configurable per-role connection caps (`Max Conn Cap`) with session-multiplexing previews, bounded Java 25 Virtual Thread connection management, and parallel per-queue listener containers.
+- **Multi-Protocol Messaging & Strict TCP Connection Caps:** Native support for **Apache Artemis** and **Red Hat AMQ Broker** over both **CORE** (`artemis-jakarta-client`) and **AMQP 1.0** (`qpid-jms-client`), driven by deterministic physical TCP connection striping across both producer (`ProducerConnectionSlot`) and consumer (`SharedConsumerConnectionSlot`) pools, configurable per-role connection caps (`Max Conn Cap`) with session-multiplexing previews, exact binary `BytesMessage` payload parity across protocols, and bounded Java 25 Virtual Thread connection management.
 - **Stepped Benchmarks & Saturation Knee Detection:** Automatically ramp concurrency across configurable steps (e.g., `1, 5, 10, 20, 50, 100, 250, 500` symmetric `P / C` threads with per-step warmup and measurement windows, upfront total runtime calculation, and a synchronized live phase countdown) to pinpoint broker saturation knees against the best throughput achieved so far, reporting **Peak Throughput (`msg/s`)**, **Optimal Concurrency**, **Latency @ Optimal (`p95` & `p99`)**, and **Client CPU Headroom**.
-- **Transparent Latency Semantics, Open-Loop Pacing & Run Comparison:** Records `p50`, `p95`, `p99`, and `p99.9` percentiles alongside explicit **Effective Send Mode** metadata (`Sync Broker Ack`, `Sync TX Commit`, `Async Confirm Window`, `Async Socket Write`), contextual inline `ⓘ` methodology guidance, honest whole-millisecond wall-clock transit reporting for `RECEIVER` runs, optional **Open-Loop target-rate pacing** with HdrHistogram Coordinated Omission correction, side-by-side historical run comparison with bulk report management, and **PNG**, **CSV**, or **JSON** exports.
+- **Transparent Latency Semantics, Open-Loop Pacing & Run Comparison:** Records `p50`, `p95`, `p99`, and `p99.9` percentiles alongside explicit **Effective Send Mode** metadata (`Sync Broker Ack`, `Sync TX Commit`, `Async Confirm Window`, `Async Socket Write`), true closed-loop Request/Reply `RTT` measurement, contextual inline `ⓘ` methodology guidance, honest whole-millisecond wall-clock transit reporting for `RECEIVER` runs, drift-free **Open-Loop target-rate pacing** with HdrHistogram Coordinated Omission correction, side-by-side historical run comparison with bulk report management, and **PNG**, **CSV**, or **JSON** exports.
 - **Reusable Test Sets (`test-sets.json`):** Standardize repeatable capacity suites in **Settings -> Test Sets** with one-click presets, cloning, corruption-quarantine protection, and JSON import/export across environments.
 - **Live Client URI Builder & Fault-Tolerant HA/Failover:** Full-width real-time **Effective URI** bar with automatic secret masking, multi-node cluster/failover URI generation, 12 curated URI parameters, and resilient worker recovery (`RECONNECTING` state with exponential backoff and non-blocking abort/stop) that absorbs broker failover windows without aborting the run.
 - **Custom & Organization Default JMS Headers:** Define reusable default JMS properties (such as `messageId`, `conversationId`, `traceparent`, or `tenant_id`) in **Settings**, with non-destructive per-run overrides on the **Benchmark** view and zero-regex dynamic placeholders.
@@ -37,7 +37,7 @@ Designed for integration architects, platform engineers, and middleware teams, M
 
 ### 30-Second Local Sandbox (Zero-Config Demo)
 
-Don't have a test broker running yet? Spin up a localhost-bound **Apache Artemis** broker alongside a hardened **MQ Benchmarker v0.7.2** instance in two commands:
+Don't have a test broker running yet? Spin up a localhost-bound **Apache Artemis** broker alongside a hardened **MQ Benchmarker v0.7.3** instance in two commands:
 
 ```bash
 curl -sSLO https://raw.githubusercontent.com/prospectum-ict/mq-benchmarker/main/docker-compose.demo.yml
@@ -72,7 +72,7 @@ docker run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=admin \
   -e APP_ADMIN_PASS="${APP_ADMIN_PASS:?Set APP_ADMIN_PASS (>= 12 chars)}" \
   -e APP_MASTER_KEY="${APP_MASTER_KEY:?Set APP_MASTER_KEY}" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
+  ghcr.io/prospectum-ict/mq-benchmarker:0.7.3
 ```
 
 Open `http://localhost:8080` and sign in with your configured credentials.
@@ -90,7 +90,7 @@ podman run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=mqbench \
   -e APP_ADMIN_PASS="${APP_ADMIN_PASS:?Set APP_ADMIN_PASS (>= 12 chars)}" \
   -e APP_MASTER_KEY="${APP_MASTER_KEY:?Set APP_MASTER_KEY}" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
+  ghcr.io/prospectum-ict/mq-benchmarker:0.7.3
 ```
 
 If your organization prefers mounting a specific host directory instead of a named volume, append `:Z,U` so Podman maps directory ownership to the container's rootless `nonroot` user (`65532:65532`):
@@ -102,7 +102,7 @@ podman run -d --name mq-benchmarker \
   -e APP_ADMIN_USER=mqbench \
   -e APP_ADMIN_PASS="${APP_ADMIN_PASS:?Set APP_ADMIN_PASS (>= 12 chars)}" \
   -e APP_MASTER_KEY="${APP_MASTER_KEY:?Set APP_MASTER_KEY}" \
-  ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
+  ghcr.io/prospectum-ict/mq-benchmarker:0.7.3
 ```
 
 ### Hardened Docker Compose / Podman Compose (Read-Only RootFS)
@@ -110,7 +110,7 @@ podman run -d --name mq-benchmarker \
 ```yaml
 services:
   mq-benchmarker:
-    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.2
+    image: ghcr.io/prospectum-ict/mq-benchmarker:0.7.3
     container_name: mq-benchmarker
     read_only: true
     tmpfs:
@@ -142,24 +142,25 @@ volumes:
 ### Execution & Pacing Modes
 - **Stepped Benchmark (`sweep`):** Executes an automated concurrency ramp (default `1, 5, 10, 20, 50, 100, 250, 500` threads, `5s` warmup + `30s` measurement per step) across `1..500` target queues, pre-establishing physical TCP connections on bounded Virtual Threads between steps and comparing each step against the highest prior step throughput (`>= 5%` gain threshold) to identify the broker saturation knee.
 - **Fixed Duration (`time`):** Sustains constant concurrency for a specified duration in seconds—ideal for soak tests and manual live/backup failover drills.
-- **Target Message Count (`messages`):** Runs at constant concurrency until an exact atomic message count is produced or consumed.
-- **Closed-Loop vs. Open-Loop Pacing:** Runs default to **Closed-Loop** (`max-throughput` saturation discovery). For SLA tail-latency testing without Coordinated Omission skew, pass `targetRateMsgPerSec` (or `targetRatePerThreadMsgPerSec`) to pace producers on a deterministic schedule backed by HdrHistogram's `recordValueWithExpectedInterval`.
+- **Target Message Count (`messages`):** Runs at constant concurrency until an exact atomic message count is produced and (for bidirectional/reply-driven roles) drained by consumers or reply listeners.
+- **Closed-Loop vs. Open-Loop Pacing:** Runs default to **Closed-Loop** (`max-throughput` saturation discovery). For SLA tail-latency testing without Coordinated Omission skew, pass `targetRateMsgPerSec` (or `targetRatePerThreadMsgPerSec`) to pace producers on a drift-free monotonic grid backed by HdrHistogram's `recordValueWithExpectedInterval`.
 
 ### Workload Roles & Latency Semantics
 
 | Role | Workload Behavior | Recorded Latency Metric |
 | :--- | :--- | :--- |
-| `SENDER` | Publishes messages across target queues (`benchmark.q.{n}`) using configurable producer threads. | `producer.send()` (+ optional `commit()`) in `µs`, tagged with effective `Sync` / `Async` send mode. |
-| `RECEIVER` | Drains messages from target queues using configurable consumer threads. | `System.currentTimeMillis() - JMSTimestamp` in whole `ms` (wall-clock dependent across hosts; negative clock-skew samples are flagged). |
-| `REQUESTER` | Sends request messages and awaits correlated responses on `benchmark.q.{n}.REPLY`. | Full end-to-end correlated Request-Reply `RTT` (`System.nanoTime()`, `µs`). |
-| `RESPONDER` | Listens on request queues and echoes responses to `JMSReplyTo` via a session-cached anonymous `MessageProducer`. | Reply dispatch latency (`System.nanoTime()`, `µs`) without per-message AMQP link attach/detach churn. |
-| `BOTH` | Runs concurrent producers and consumers simultaneously for end-to-end broker throughput testing. | Producer `send()` latency in `µs` by default (or monotonic in-JVM end-to-end transit when `latencyMode=TRANSIT`). |
+| `SENDER` | Publishes binary `BytesMessage` payloads (or opt-in `payloadFormat=TEXT` / XSD XML) across target queues (`benchmark.q.{n}`). | `producer.send()` (+ optional `commit()`) in `µs`, tagged with effective `Sync` / `Async` send mode. |
+| `RECEIVER` | Drains messages from target queues using configurable consumer threads multiplexed within `Max Conn Cap`. | `System.currentTimeMillis() - JMSTimestamp` in whole `ms` (wall-clock dependent across hosts; negative clock-skew samples are flagged). |
+| `REQUESTER` | Closed-loop RPC client: each worker sends a request and awaits its correlated reply on `benchmark.q.{n}.REPLY` (`requestTimeoutMs`). | Full end-to-end correlated Request-Reply `RTT` (`System.nanoTime()`, `µs`), 1 in-flight request per worker. |
+| `RESPONDER` | Listens on request queues and echoes `BytesMessage` replies matching configured persistence and `replyPayloadSize` via a session-cached `MessageProducer`. | Reply dispatch (+ optional single `commit()`) latency (`System.nanoTime()`, `µs`) without AMQP link attach/detach churn. |
+| `ROUNDTRIP` | Self-contained closed-loop Request-Reply (`role=ROUNDTRIP` via API / Test Set JSON; UI selector arriving in `v0.8.0`): runs requesters + embedded responders in one instance. | Completed round-trips/sec and full Request-Reply `RTT` (`System.nanoTime()`, `µs`). |
+| `BOTH` | Runs concurrent one-way producers and consumers simultaneously on `benchmark.q.{n}` for end-to-end broker pipeline throughput testing. | Producer `send()` latency in `µs` by default (or monotonic in-JVM end-to-end transit when `latencyMode=TRANSIT`). |
 
-**Comparing CORE vs. AMQP 1.0 Latency:** Whether `producer.send()` blocks for a broker acknowledgment or returns after writing to a local socket/confirmation buffer depends on protocol, persistence, transactions, and URI flags (such as `confirmationWindowSize` on CORE or `jms.forceAsyncSend` on AMQP). MQ Benchmarker records the resolved **`effectiveSendMode`** in every `RunReport` and displays a methodology notice when comparing runs with different sync/async semantics.
+**Comparing CORE vs. AMQP 1.0 Byte Volume & Latency:** Raw benchmarks default to binary `BytesMessage` payloads so Artemis CORE and AMQP 1.0 write identical byte volumes to the wire and journal (whereas `TextMessage` encodes UTF-16 `2 bytes/char` on CORE vs. UTF-8 `1 byte/char` on AMQP). Whether `producer.send()` blocks for a broker acknowledgment or returns after writing to a local socket/confirmation buffer depends on protocol, persistence, transactions, and URI flags (such as `confirmationWindowSize` on CORE or `jms.forceAsyncSend` on AMQP). MQ Benchmarker records the resolved **`effectiveSendMode`** in every `RunReport` and displays a methodology notice when comparing runs with different sync/async semantics.
 
 **Configurable workload controls:**
-- **Queue Sharding:** Use `{n}` in queue patterns (e.g., `benchmark.q.{n}` with `Queues = 10` expands to `benchmark.q.1` .. `benchmark.q.10` with balanced 1-to-1 producer and consumer distribution).
-- **Concurrency & Physical Connections:** Independent settings for `Max Connections` (or `Max Conn Cap` per role during stepped sweeps, defaulting to `100` with live session-multiplexing calculation), `Producer Threads`, and `Consumer Threads`.
+- **Queue Sharding:** Use `{n}` in queue patterns (e.g., `benchmark.q.{n}` with `Queues = 10` expands to `benchmark.q.1` .. `benchmark.q.10` with balanced producer and consumer distribution).
+- **Concurrency & Physical Connections:** Independent settings for `Max Connections` (or `Max Conn Cap` per role during stepped sweeps, defaulting to `100` and enforced across both producer and consumer TCP pools with live session-multiplexing calculation), `Producer Threads`, and `Consumer Threads`.
 - **Delivery Semantics & Safe Purge Default:** Choose `Persistent` vs. `Non-Persistent` delivery, `Transactional` vs. `Auto-Acknowledge`, custom payload sizes in bytes, and optional pre-run queue draining (`Purge Before Start`, which defaults strictly to `false` across UI, API, and Test Sets).
 - **Analytics & Run Comparison:** Inspect every completed run across **Scaling & Saturation** and **1s Timeline & Failover** charts (`p50` / `p95` / `p99`), compare up to three saved runs side-by-side, bulk-delete historical reports, or export evidence directly as **PNG**, **CSV**, or **JSON**.
 
@@ -293,8 +294,8 @@ APP_SECURITY_PASSWORD="LocalDev#StrongPass2026!" ./mvnw spring-boot:run
 ### Build Container Image & Run Hardening Verification Suite
 
 ```bash
-docker build -t mq-benchmarker:0.7.2 .
-./verify-hardening.sh mq-benchmarker:0.7.2
+docker build -t mq-benchmarker:0.7.3 .
+./verify-hardening.sh mq-benchmarker:0.7.3
 ```
 
 `verify-hardening.sh` verifies fail-fast default-password rejection, launches an ephemeral `--read-only` / `--cap-drop=ALL` container, and validates Distroless shell absence, `65532:65532` execution, `/app/sbom.cdx.json`, HTTP security headers, CSRF rotation, locked driver plugin APIs, stored credential binding, SSRF/transport blocking, and `/data/audit.log` NDJSON formatting.
@@ -306,7 +307,8 @@ docker build -t mq-benchmarker:0.7.2 .
 - [x] **Apache Artemis & Red Hat AMQ Broker** — Native CORE & AMQP 1.0 (with HA/Failover, Custom JMS Headers & XSD Envelopes)
 - [x] **Stepped Benchmarks, Open-Loop Pacing & Reporting** — Automated concurrency sweeps, saturation knee detection, `p50` / `p95` / `p99` / `p99.9` percentiles, effective sync/async telemetry, side-by-side run comparison, and PNG/CSV/JSON exports
 - [x] **Hardened Container & Supply-Chain Controls** — Distroless Java 25, Read-Only RootFS, Fail-Closed Defaults, Metadata Host Guard, Blocking Trivy Gates, CycloneDX SBOM, and SIEM NDJSON Audit Logging
-- [ ] **Up Next (`v0.8.0`) — Modular `BenchmarkDriver` Engine Integration & P2P Coverage:** OpenWire, STOMP 1.2, and MQTT 5.0
+- [ ] **Up Next (`v0.8.0`) — USL Scalability Modeling & Bottleneck Diagnostics:** Fitting Gunther's Universal Scalability Law across completed sweep steps in the Sweep Summary to estimate inter-step peak capacity and separate shared-resource queueing (`α` contention) from worker/transport thrashing (`β` coherency)
+- [ ] **Up Next (`v0.8.0`) — Modular `BenchmarkDriver` Engine, `.p12` / CSR TLS & 4-Column Cockpit UI:** OpenWire, STOMP 1.2, MQTT 5.0, built-in PKCS#12 keystore/truststore & CSR management, and dual-rail 4-column layout with `Standard / Expert` mode
 - [ ] **Apache ActiveMQ Classic** — OpenWire, AMQP 1.0 & STOMP
 - [ ] **RabbitMQ** — AMQP 0-9-1, native AMQP 1.0 (RabbitMQ 4+), MQTT & STOMP
 - [ ] **LavinMQ** — AMQP 0-9-1 & MQTT
